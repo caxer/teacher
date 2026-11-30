@@ -784,7 +784,7 @@ function renderSession() {
     (local && session.login ? localTools : document.querySelector('.photo-actions')).append(admin);
   }
   loginScreen.render({ visible: session.login, busy: authBusy });
-  for (const id of ['shoot', 'album', 'voice-entry']) $(id).disabled = !session.ok;
+  for (const id of ['shoot', 'album', 'voice-entry', 'open-worksheet']) $(id).disabled = !session.ok;
 }
 
 function setAuthBusy(busy) {
@@ -866,7 +866,7 @@ for (const id of ['t-play', 't-prev', 't-next', 't-answer', 'b-again', 't-ask'])
 /* ---------- 開始 ---------- */
 
 async function init() {
-  $('shoot').disabled = $('album').disabled = $('voice-entry').disabled = true;
+  $('shoot').disabled = $('album').disabled = $('voice-entry').disabled = $('open-worksheet').disabled = true;
   await initializeLocalSession();
   if ($('open-admin')) $('open-admin').hidden = !isLocalSession();
   await resumeLogEvents();

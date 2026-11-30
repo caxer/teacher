@@ -1,5 +1,4 @@
 import { parseQuiz } from './quiz.js';
-import { parseWorksheet } from './worksheet.js';
 export const METHODS = ['依課本方法', '更簡單', '用畫圖', '用方程式'];
 export function normalizeProfile(p = {}) {
   if (!p || typeof p !== 'object') p = {};
@@ -16,7 +15,7 @@ export const normalizeCheckpoints = list => (Array.isArray(list) ? list : []).sl
   .filter(c => c.question && c.hint && c.expected);
 export function parseStudy(task, v, context = {}) {
   if (task === 'quiz') return parseQuiz(v, context.count);
-  if (task === 'worksheet') return parseWorksheet(v);
+  // 考卷由 ai.js 動態載入 worksheet.js 解析；管理頁會匯入 study.js，不能在此靜態載入 rich.js／MathJax。
   if (task === 'hints') {
     const checkpoints = normalizeCheckpoints(v?.checkpoints);
     if (!checkpoints.length) throw new Error('提示格式不完整，請再試一次。');

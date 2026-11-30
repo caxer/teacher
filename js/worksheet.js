@@ -39,7 +39,7 @@ const untex = s => {
   s = s.replace(/\$\$?([^$]+?)\$\$?/g, (all, inner) => TEX.test(inner) || !/\s/.test(inner) ? texToText(inner.trim()) : all);
   return TEX.test(s) ? texToText(s) : s;
 };
-const plain = (value, max) => untex(text(value)).replaceAll('**', '').trim().slice(0, max);
+const plain = (value, max) => Array.from(untex(text(value)).replaceAll('**', '').trim()).slice(0, max).join('');
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -59,24 +59,34 @@ function parseQuestion(raw) {
   return { question: `${question}\n${listed}`, options: [], answer, correct: -1, written: true };
 }
 
-export function parseWorksheet(value) {
+export function parseWorksheet(value, context = {}) {
   const error = plain(value?.error, 200);
   if (error) throw new Error(error);
-  let left = MAX_QUESTIONS, skipped = 0, written = 0;
+  let left = MAX_QUESTIONS, skipped = 0, written = 0, dropped = 0, longPassage = 0;
   const sections = (Array.isArray(value?.sections) ? value.sections : []).map(section => {
-    const questions = [];
-    for (const raw of Array.isArray(section?.questions) ? section.questions : []) {
-      if (questions.length >= left) break;
+    const questions = [], raws = Array.isArray(section?.questions) ? section.questions : [];
+    for (const [i, raw] of raws.entries()) {
+      if (questions.length >= left) { dropped += raws.length - i; break; }
       const q = parseQuestion(raw);
       if (!q) { skipped++; continue; }
       if (q.written) { written++; delete q.written; }
       questions.push(q);
     }
     left -= questions.length;
-    return { title: plain(section?.title, 60), passage: plain(section?.passage, 4000), questions };
-  }).filter(section => section.questions.length);
-  if (!sections.length) throw new Error(skipped ? '考卷的題目都缺少答案，請重新出題。' : '考卷沒有題目，請重新出題。');
-  const notice = [skipped && `${skipped} 題缺少答案，已略過`, written && `${written} 題選項對不上，改成問答題`].filter(Boolean).join('；');
+    const passage = plain(section?.passage, 4000);
+    if (plain(section?.passage) !== passage) longPassage++;
+    return { title: plain(section?.title, 60), passage, questions };
+  }).filter(section => section.questions.length || section.passage);
+  const total = sections.reduce((n, section) => n + section.questions.length, 0);
+  if (!total) throw new Error(skipped ? '考卷的題目都缺少答案，請重新出題。' : '考卷沒有題目，請重新出題。');
+  const notice = [
+    skipped && `${skipped} 題缺少答案，已略過`,
+    written && `${written} 題選項對不上，改成問答題`,
+    dropped && `超過 ${MAX_QUESTIONS} 題，後面 ${dropped} 題沒有收錄`,
+    longPassage && '有課文太長，只收前 4000 字',
+    context?.mode === 'new' && Number.isFinite(Number(context?.count)) && total < Number(context.count)
+      && `只出了 ${total} 題（要 ${context.count} 題）`,
+  ].filter(Boolean).join('；');
   return { title: plain(value?.title, 40) || '考卷', subject: plain(value?.subject, 12), sections, notice: notice && `${notice}。` };
 }
 
@@ -184,7 +194,8 @@ export function layoutWorksheet(sheet, measure, { answers = true } = {}) {
   ])]);
   if (answers) {
     pages.push([]); y = PAGE.margin; number = 0;
-    place([titleBlock(`${sheet.title}　答案`, SIZE.title), ...sheet.sections.flatMap(section => [
+    // 只有課文的單元沒有答案，答案頁不放它的標題
+    place([titleBlock(`${sheet.title}　答案`, SIZE.title), ...sheet.sections.filter(section => section.questions.length).flatMap(section => [
       ...(section.title ? [sectionBlock(section.title)] : []),
       ...section.questions.map(q => answerBlock(q, ++number)),
     ])]);
@@ -205,6 +216,11 @@ function concat(chunks) {
 }
 
 export function buildPdf(images) {
+  // exportJPEG 在不支援 JPEG 的瀏覽器會回 PNG；DCTDecode 只能裝 JPEG。
+  for (const image of images) {
+    if (!image.bytes || image.bytes.length < 2 || image.bytes[0] !== 0xFF || image.bytes[1] !== 0xD8)
+      throw new Error('這個瀏覽器無法產生 PDF，請改存 Word');
+  }
   const encoder = new TextEncoder(), chunks = [], offsets = [];
   let length = 0;
   const add = data => { const bytes = typeof data === 'string' ? encoder.encode(data) : data; chunks.push(bytes); length += bytes.length; };
@@ -263,7 +279,10 @@ export function zipStore(files) {
   return concat([...body, ...directory, end]);
 }
 
-const xml = value => String(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+// XML 1.0 不接受控制字元、U+FFFE/U+FFFF 與落單的 surrogate；emoji 等代理對要留著。
+const XML_CHAR = cp => cp === 9 || cp === 10 || cp === 13 || cp >= 0x20 && cp <= 0xD7FF
+  || cp >= 0xE000 && cp <= 0xFFFD || cp >= 0x10000 && cp <= 0x10FFFF;
+const xml = value => Array.from(String(value)).filter(c => XML_CHAR(c.codePointAt(0))).join('')
   .replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 function run(value, { bold = false, size = 28, color = '' } = {}) {
   const props = `<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Microsoft JhengHei" w:cs="Arial"/>${bold ? '<w:b/>' : ''}${color ? `<w:color w:val="${color}"/>` : ''}<w:sz w:val="${size}"/><w:szCs w:val="${size}"/></w:rPr>`;
@@ -294,9 +313,9 @@ export function buildDocx(sheet, { answers = true } = {}) {
       body.push(paragraph(run(`${choice ? '(        ) ' : ''}${number}.\t${q.question}`), { keep: choice, tabs: [indent], left: indent, hanging: indent, before: 120, after: 80 }));
       if (choice) {
         const labelled = q.options.map((option, i) => `${OPTION_LABELS[i]}. ${option}`);
-        // 14 pt 的英文約 125 twips 一字、中文 280；放不進同一欄就一行一個選項，且不跨頁。
+        // 14 pt 的英文約 150 twips 一字、中文 280，再留 250 twips 邊；放不進同一欄就一行一個選項，且不跨頁。
         const column = Math.floor((DOCX_TEXT_WIDTH - indent) / labelled.length);
-        const fits = labelled.every(label => [...label].reduce((sum, c) => sum + (c.charCodeAt(0) > 0x2E7F ? 280 : 125), 0) <= column - 150);
+        const fits = labelled.every(label => [...label].reduce((sum, c) => sum + (c.charCodeAt(0) > 0x2E7F ? 280 : 150), 0) <= column - 250);
         if (fits) body.push(paragraph(run(labelled.join('\t')), { left: indent, tabs: labelled.slice(1).map((_, i) => indent + (i + 1) * column) }));
         else labelled.forEach((label, i) => body.push(paragraph(run(label), { left: indent, after: 40, keep: i < labelled.length - 1 })));
       } else if (!q.question.includes('__')) body.push(paragraph(run(' '), { left: indent, border: line, after: 160 }));
@@ -305,7 +324,7 @@ export function buildDocx(sheet, { answers = true } = {}) {
   if (answers) {
     number = 0;
     body.push(paragraph(run(`${sheet.title}　答案`, { bold: true, size: 44 }), { center: true, pageBreak: true, keep: true }));
-    for (const section of sheet.sections) {
+    for (const section of sheet.sections.filter(section => section.questions.length)) {
       if (section.title) body.push(heading(section.title));
       for (const q of section.questions) {
         number++;

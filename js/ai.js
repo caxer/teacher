@@ -175,6 +175,11 @@ export async function studyTask({ task, context, images = [], model, profile, si
   if (r.stopReason === 'max_tokens') throw Object.assign(new Error(photos.length ? '題目太多，回覆被截斷；請減少照片張數再試。' : '回覆被截斷，請再試一次。'), { usage: r.usage, model: r.model });
   // 考卷不用 LaTeX：先嚴格解析，課文的換行、tab 才不會被 repairJson 當成 \n、\t 開頭的指令
   const value = (task === 'worksheet' && strictJson(r.text)) || scanPartial(r.text).value;
-  try { return { ...r, value: parseStudy(task, value, context) }; }
-  catch (e) { throw Object.assign(e, { usage: r.usage, model: r.model }); }
+  try {
+    // worksheet.js 載入 rich.js 時就會下載 MathJax；只有真的出考卷才動態載入，管理頁才不會跟著下載。
+    const parsed = task === 'worksheet'
+      ? (await import('./worksheet.js')).parseWorksheet(value, context)
+      : parseStudy(task, value, context);
+    return { ...r, value: parsed };
+  } catch (e) { throw Object.assign(e, { usage: r.usage, model: r.model }); }
 }

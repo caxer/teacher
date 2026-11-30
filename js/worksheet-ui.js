@@ -28,17 +28,20 @@ export async function worksheetFiles(sheet, answers) {
     }
   } finally { canvas.width = canvas.height = 0; }
   const name = sheet.title.replace(/[\\/:*?"<>|]/g, ' ').trim() || '考卷';
-  return {
-    pdf: new File([buildPdf(images)], `${name}.pdf`, { type: 'application/pdf' }),
-    docx: new File([buildDocx(sheet, { answers })], `${name}.docx`, { type: DOCX }),
-  };
+  const label = answers ? `${name}（含答案）` : name;
+  // PDF 做不出來（瀏覽器不給 JPEG）時 Word 照樣能存
+  let pdf = null, pdfError = '';
+  try { pdf = new File([buildPdf(images)], `${label}.pdf`, { type: 'application/pdf' }); }
+  catch (error) { pdfError = error.message; }
+  return { pdf, pdfError, docx: new File([buildDocx(sheet, { answers })], `${label}.docx`, { type: DOCX }) };
 }
 
 // 手機走系統分享（可存到「檔案」）；不支援該檔案類型或電腦版就直接下載。
 async function saveFile(file) {
   if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file], title: file.name }); return; }
-    catch (error) { if (error.name === 'AbortError') return; }
+    // 取消或系統已有分享在進行：不要再下載同一份檔案。
+    catch (error) { if (error.name === 'AbortError' || error.name === 'InvalidStateError') return; }
   }
   const url = URL.createObjectURL(file), link = document.createElement('a');
   link.href = url; link.download = file.name;
@@ -67,7 +70,7 @@ export function initWorksheet(bridge) {
   document.body.append(host);
   const $ = id => document.getElementById(id);
   const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
-  let photos = [], reading = false, sheet = null, files = null, request = null, build = 0;
+  let photos = [], reading = false, sheet = null, files = null, request = null, build = 0, saving = false;
 
   $('ws-count').replaceChildren(...WORKSHEET_COUNTS.map(count => new Option(`${count} 題`, count)));
   $('ws-count').value = '15';
@@ -133,8 +136,8 @@ export function initWorksheet(bridge) {
     try {
       const made = await worksheetFiles(sheet, $('ws-answers').checked);
       if (mine !== build) return;
-      files = made; $('ws-pdf').disabled = $('ws-docx').disabled = false;
-      $('ws-status').textContent = sheet.notice;
+      files = made; $('ws-pdf').disabled = !made.pdf; $('ws-docx').disabled = false;
+      $('ws-status').textContent = [made.pdfError, sheet.notice].filter(Boolean).join(' ');
     } catch (error) { if (mine === build) $('ws-status').textContent = error.message; }
   }
   function showStep(result) { $('ws-setup').hidden = result; $('ws-result').hidden = !result; }
@@ -148,23 +151,27 @@ export function initWorksheet(bridge) {
     $('ws-status').textContent = mode === 'keep' ? '老師正在整理課本題目…' : '老師正在看課本出題…';
     try {
       const result = await studyTask({ task: 'worksheet', context, images: photos.map(photo => photo.blob), model, profile, signal: ac.signal });
-      outcome = { status: 'done', usage: result.usage, usedModel: result.model, text: result.text };
+      // 耗時只算到 AI 回覆，不含後面製作 PDF／Word 的時間。
+      outcome = { status: 'done', usage: result.usage, usedModel: result.model, text: result.text, ms: Date.now() - started };
       if (ac.signal.aborted || !$('worksheet').open) return;
       sheet = result.value; showStep(true); renderPreview(); await prepareFiles();
     } catch (error) {
       if (error.name === 'AbortError') return;
-      outcome = { status: 'error', error: error.message, usage: error.usage, usedModel: error.model };
+      outcome = { status: 'error', error: error.message, usage: error.usage, usedModel: error.model, ms: Date.now() - started };
       $('ws-status').textContent = error.message;
       if (error.code === 'login') { $('worksheet').close(); bridge.login(error.message); }
     } finally {
       if (request === ac) request = null;
       renderPhotos();
-      logEvent(currentSecrets(), { kind: 'practice', note: '照片考卷', problem: `${sent} 張照片，${mode === 'keep' ? '保留全部原題' : `${context.count} 題`}`, model: modelName(bridge.modelId(model)), effort: EFFORT, profile, ms: Date.now() - started, ...outcome });
+      logEvent(currentSecrets(), { kind: 'worksheet', note: '照片考卷', problem: `${sent} 張照片，${mode === 'keep' ? '保留全部原題' : `${context.count} 題`}`, model: modelName(bridge.modelId(model)), effort: EFFORT, profile, ...outcome, ms: outcome.ms ?? Date.now() - started });
     }
   };
   $('ws-answers').onchange = () => { renderPreview(); prepareFiles(); };
   for (const [id, kind] of [['ws-pdf', 'pdf'], ['ws-docx', 'docx']]) $(id).onclick = () => {
-    if (files) saveFile(files[kind]).catch(error => { $('ws-status').textContent = error.message; });
+    // 分享進行中忽略連點（含另一顆存檔）；分享必須在點擊當下同步呼叫。
+    if (saving || !files?.[kind]) return;
+    saving = true;
+    void saveFile(files[kind]).catch(error => { $('ws-status').textContent = error.message; }).finally(() => { saving = false; });
   };
   $('ws-again').onclick = () => { build++; sheet = files = null; $('ws-status').textContent = ''; showStep(false); };
   $('worksheet').addEventListener('close', () => { request?.abort(); $('ws-status').textContent = ''; });
