@@ -74,22 +74,23 @@ export function initWorksheet(bridge) {
   $('ws-mode').onchange = () => { $('ws-count-field').hidden = $('ws-mode').value === 'keep'; };
 
   function renderPhotos() {
+    const busy = reading || Boolean(request); // 讀照片或出題中不能加減照片：送出的就是畫面上這幾張
     const tiles = photos.map((photo, i) => {
       const tile = el('div', undefined, 'ws-photo'), image = el('img'), remove = el('button', '×');
       image.src = photo.thumb; image.alt = `第 ${i + 1} 張`;
-      remove.type = 'button'; remove.setAttribute('aria-label', `移除第 ${i + 1} 張`);
+      remove.type = 'button'; remove.disabled = busy; remove.setAttribute('aria-label', `移除第 ${i + 1} 張`);
       remove.onclick = () => { photos = photos.filter(item => item !== photo); renderPhotos(); };
       tile.append(image, remove);
       return tile;
     });
     if (photos.length < MAX_PHOTOS) {
       const add = el('button', '＋', 'ws-add');
-      add.type = 'button'; add.disabled = reading; add.title = `加入課本照片，最多 ${MAX_PHOTOS} 張`; add.setAttribute('aria-label', '加入照片');
+      add.type = 'button'; add.disabled = busy; add.title = `加入課本照片，最多 ${MAX_PHOTOS} 張`; add.setAttribute('aria-label', '加入照片');
       add.onclick = () => $('ws-file').click();
       tiles.push(add);
     }
     $('ws-photos').replaceChildren(...tiles);
-    $('ws-start').disabled = reading || Boolean(request) || !photos.length;
+    $('ws-start').disabled = busy || !photos.length;
   }
   $('ws-file').onchange = async event => {
     const picked = [...event.target.files], room = MAX_PHOTOS - photos.length;
@@ -97,13 +98,15 @@ export function initWorksheet(bridge) {
     if (!picked.length) return;
     reading = true; renderPhotos();
     $('ws-status').textContent = '正在讀取照片…';
-    let problem = picked.length > room ? `最多 ${MAX_PHOTOS} 張，多的沒有加入。` : '';
+    // 一張讀不了就跳過，其他照片照常加入；每種問題說一次
+    const problems = picked.length > room ? [`最多 ${MAX_PHOTOS} 張，多的沒有加入。`] : [];
     for (const file of picked.slice(0, room)) {
-      try { photos.push(await preparePhoto(file)); renderPhotos(); }
-      catch (error) { problem = error.message; break; }
+      // 先等照片處理完再加：等的時候 × 會把 photos 換成新陣列
+      try { const prepared = await preparePhoto(file); photos.push(prepared); renderPhotos(); }
+      catch (error) { if (!problems.includes(error.message)) problems.push(error.message); }
     }
     reading = false; renderPhotos();
-    $('ws-status').textContent = problem;
+    $('ws-status').textContent = problems.join(' ');
   };
 
   function renderPreview() {
@@ -131,7 +134,7 @@ export function initWorksheet(bridge) {
       const made = await worksheetFiles(sheet, $('ws-answers').checked);
       if (mine !== build) return;
       files = made; $('ws-pdf').disabled = $('ws-docx').disabled = false;
-      $('ws-status').textContent = '';
+      $('ws-status').textContent = sheet.notice;
     } catch (error) { if (mine === build) $('ws-status').textContent = error.message; }
   }
   function showStep(result) { $('ws-setup').hidden = result; $('ws-result').hidden = !result; }
@@ -139,7 +142,7 @@ export function initWorksheet(bridge) {
   $('ws-start').onclick = async () => {
     if (!photos.length || request || !bridge.ready()) return;
     const ac = request = new AbortController(), model = bridge.model(), profile = currentSettings(), started = Date.now();
-    const mode = $('ws-mode').value, context = mode === 'keep' ? { mode } : { mode, count: Number($('ws-count').value) };
+    const sent = photos.length, mode = $('ws-mode').value, context = mode === 'keep' ? { mode } : { mode, count: Number($('ws-count').value) };
     let outcome = { status: 'cancelled' };
     renderPhotos();
     $('ws-status').textContent = mode === 'keep' ? '老師正在整理課本題目…' : '老師正在看課本出題…';
@@ -156,7 +159,7 @@ export function initWorksheet(bridge) {
     } finally {
       if (request === ac) request = null;
       renderPhotos();
-      logEvent(currentSecrets(), { kind: 'practice', note: '照片考卷', problem: `${photos.length} 張照片，${mode === 'keep' ? '保留全部原題' : `${context.count} 題`}`, model: modelName(bridge.modelId(model)), effort: EFFORT, profile, ms: Date.now() - started, ...outcome });
+      logEvent(currentSecrets(), { kind: 'practice', note: '照片考卷', problem: `${sent} 張照片，${mode === 'keep' ? '保留全部原題' : `${context.count} 題`}`, model: modelName(bridge.modelId(model)), effort: EFFORT, profile, ms: Date.now() - started, ...outcome });
     }
   };
   $('ws-answers').onchange = () => { renderPreview(); prepareFiles(); };

@@ -2,7 +2,7 @@
 // 每次開啟用這台裝置記住的金鑰解開、只放在記憶體，直接用官方 SDK 從瀏覽器呼叫 Claude API。
 import Anthropic from './vendor/anthropic-sdk.js';
 import { FOLLOW_INSTRUCTIONS, followUpContext, buildTaskRequest } from './prompt.js';
-import { scanPartial } from './lesson.js';
+import { scanPartial, strictJson } from './lesson.js';
 import { normalizeListing } from './learning.js';
 import { unlock } from './config.js';
 import { normalizeDataCredentials } from './data-repo.js';
@@ -167,11 +167,14 @@ export async function studyTask({ task, context, images = [], model, profile, si
   const info = modelInfo(model);
   const photos = await Promise.all(images.map(async blob => ({ type: 'image', source: { type: 'base64', media_type: blob.type || 'image/jpeg', data: await blobToBase64(blob) } })));
   const r = await run(info, {
-    model: info.model, max_tokens: photos.length ? 16000 : 6000, output_config: { effort: EFFORT },
+    // 帶照片的是考卷：保留原題最多 120 題，思考也算在 max_tokens 裡，給足空間（串流，不怕逾時）
+    model: info.model, max_tokens: photos.length ? 64000 : 6000, output_config: { effort: EFFORT },
     system: [{ type: 'text', text: `${STUDY_INSTRUCTIONS[task]}\n${profileText(profile)}`, cache_control: { type: 'ephemeral' } }],
     messages: [{ role: 'user', content: photos.length ? [...photos, { type: 'text', text: JSON.stringify(context) }] : JSON.stringify(context) }],
   }, { signal, refused: 'Claude 沒有回答，請調整題目後再試。' });
-  if (r.stopReason === 'max_tokens') throw Object.assign(new Error('回覆被截斷，請再試一次。'), { usage: r.usage, model: r.model });
-  try { return { ...r, value: parseStudy(task, scanPartial(r.text).value, context) }; }
+  if (r.stopReason === 'max_tokens') throw Object.assign(new Error(photos.length ? '題目太多，回覆被截斷；請減少照片張數再試。' : '回覆被截斷，請再試一次。'), { usage: r.usage, model: r.model });
+  // 考卷不用 LaTeX：先嚴格解析，課文的換行、tab 才不會被 repairJson 當成 \n、\t 開頭的指令
+  const value = (task === 'worksheet' && strictJson(r.text)) || scanPartial(r.text).value;
+  try { return { ...r, value: parseStudy(task, value, context) }; }
   catch (e) { throw Object.assign(e, { usage: r.usage, model: r.model }); }
 }

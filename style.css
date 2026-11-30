@@ -174,13 +174,13 @@ button { cursor: pointer; }
 .login-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 
 /* 拍照與相簿 */
-.shoot-panel { display: grid; justify-items: center; gap: 8px; }
+.shoot-panel { display: grid; justify-items: center; gap: 8px; container: shoot / inline-size; }
 .photo-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; width: 100%; }
 .photo-actions a.btn { text-decoration: none; }
 .photo-actions .btn.big { width: 100%; min-width: 0; min-height: 48px; padding-inline: 6px; flex-direction: row; gap: 6px; font-size: 1rem; border-radius: 12px; }
 .photo-actions .ic { width: 22px; height: 22px; }
-/* 手機一排放得下全部按鈕：圖示在上、文字在下 */
-@media (max-width: 480px) { .photo-actions { gap: 6px; } .photo-actions .btn.big { flex-direction: column; gap: 2px; min-height: 58px; padding-inline: 2px; font-size: .86rem; } }
+/* 這一排比 480px 窄（手機、桌機左欄）就改成圖示在上、文字在下：本機多「管理」共 6 顆，橫排要約 472px */
+@container shoot (max-width: 480px) { .photo-actions { gap: 6px; } .photo-actions .btn.big { flex-direction: column; gap: 2px; min-height: 58px; padding-inline: 2px; font-size: .86rem; } }
 .tip { margin: 0; font-size: .84rem; color: var(--muted); text-align: center; }
 /* 矮螢幕（手機橫拿）：黑板留多一點高度 */
 @media (max-height: 480px) {
@@ -694,11 +694,13 @@ html:not([data-answer-view="true"]), html:not([data-answer-view="true"]) body { 
 .ws-photo, .ws-add { position: relative; aspect-ratio: 3 / 4; border-radius: 8px; overflow: hidden; }
 .ws-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .ws-photo button { position: absolute; top: 2px; right: 2px; width: 32px; height: 32px; border: 0; border-radius: 50%; color: #fff; background: #000a; font-size: 1.1rem; cursor: pointer; }
+.ws-photo button:disabled { opacity: .5; cursor: not-allowed; }
 .ws-add { border: 1px dashed #97ad9f; color: #edf2e9; background: #182d23; font-size: 1.8rem; cursor: pointer; }
 .ws-add:disabled { opacity: .5; cursor: not-allowed; }
 .ws-preview { max-height: 48dvh; overflow: auto; padding: 4px 12px; border-radius: 10px; background: #182d23; }
 .ws-preview h3 { margin: 10px 0; font-size: 1.05rem; }
 .ws-preview h4 { margin: 14px 0 6px; color: #ffd54a; }
+.ws-preview p { white-space: pre-line; }
 .ws-passage { white-space: pre-line; color: #b9cabe; }
 .ws-options, .ws-key { display: block; }
 .ws-key { color: #b3ec9f; }

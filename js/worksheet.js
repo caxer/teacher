@@ -1,43 +1,83 @@
 // 考卷的純函式：整理 Claude 出的題目、排成 A4 頁面、產生 PDF 與 Word。畫面在 worksheet-ui.js。
-import { splitMath, texToText } from './rich.js';
+import { texToText } from './rich.js';
 
 export const MAX_PHOTOS = 8;
 export const WORKSHEET_COUNTS = [10, 15, 20, 30];
 const MAX_QUESTIONS = 120; // 保留原題時，8 張照片的題目都要放得下
 export const OPTION_LABELS = ['A', 'B', 'C', 'D', 'E', 'F'];
-const OPTION_PREFIX = /^\(?[A-Fa-f][.)、]\s*/;
+// 選項代號：A. A) A、 (A) （Ａ） (1) ①。句點後面接英文字母的不算（a.m.、A.D.）。
+const LABEL = /^[(（]\s*([A-Fa-fＡ-Ｆａ-ｆ1-6１-６])\s*[)）]\s*|^([A-Fa-fＡ-Ｆａ-ｆ])(?:[.．](?![A-Za-z.])|[)）、])\s*|^([①-⑥])\s*/;
+const BARE_LABEL = /^[(（]?\s*([A-Fa-fＡ-Ｆａ-ｆ1-6１-６①-⑥])\s*[)）.．、]?$/;
+const labelIndex = c => { c = c.normalize('NFKC').toUpperCase(); return /\d/.test(c) ? Number(c) - 1 : OPTION_LABELS.indexOf(c); };
+const labelOf = s => { const m = LABEL.exec(s); return m && { index: labelIndex(m[1] || m[2] || m[3]), rest: s.slice(m[0].length) }; };
+// 每個選項都依序帶自己的代號才拿掉，E. coli、e.g. 這種開頭不會被砍。
+const unlabel = options => options.length && options.every((option, i) => labelOf(option)?.index === i)
+  ? options.map(option => labelOf(option).rest || option) : options;
+// 答案可能是選項全文、裸代號（B、(B)、②）或帶代號的全文（B. 乙）。
+// 先找完全相同的選項，再看代號；只差大小寫的比對要唯一命中才算（大小寫題的選項只差在大小寫）。
+function answerIndex(answer, options) {
+  const exact = options.indexOf(answer);
+  if (exact >= 0) return exact;
+  const bare = BARE_LABEL.exec(answer);
+  if (bare && !(/\d/.test(bare[1].normalize('NFKC')) && options.some(option => /^\d/.test(option)))) {
+    const i = labelIndex(bare[1]);
+    return i < options.length ? i : -1;
+  }
+  const rest = labelOf(answer)?.rest;
+  if (rest && options.includes(rest)) return options.indexOf(rest);
+  const loose = target => { const hits = options.flatMap((option, i) => same(option, target) ? [i] : []); return hits.length === 1 ? hits[0] : -1; };
+  const named = loose(answer);
+  return named >= 0 || !rest ? named : loose(rest);
+}
 
-// 紙本不跑 MathJax：數學式轉成純文字，重點記號拿掉。
-const plain = (value, max) => typeof value !== 'string' ? '' : splitMath(value)
-  .map(part => part.math ? texToText(part.s) : part.s).join('').replaceAll('**', '').trim().slice(0, max);
+// 模型偶爾把數字題的選項或答案寫成 JSON 數字，照樣當文字
+const text = value => typeof value === 'string' ? value
+  : (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean' ? String(value) : '';
+// 考卷提示詞不用 LaTeX，$ 多半是金額（$3、NT$250）：只有帶 \指令或中間沒有空白的 $…$ 才當數學式轉成純文字。
+const TEX = /\\[a-zA-Z]+/;
+const untex = s => {
+  s = s.replace(/\$\$?([^$]+?)\$\$?/g, (all, inner) => TEX.test(inner) || !/\s/.test(inner) ? texToText(inner.trim()) : all);
+  return TEX.test(s) ? texToText(s) : s;
+};
+const plain = (value, max) => untex(text(value)).replaceAll('**', '').trim().slice(0, max);
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+// → 題目；缺題目或答案回傳 null（略過）。選項對不上（複選、超過 6 個、重複、答案不在選項裡）時改成問答題：
+// 選項照列在題目下面，答案照原樣，其他題不受影響。
 function parseQuestion(raw) {
   const question = plain(raw?.question, 800), answer = plain(raw?.answer, 400);
-  if (!question || !answer) throw new Error('考卷有題目缺少答案，請重新出題。');
-  const options = (Array.isArray(raw?.options) ? raw.options : [])
-    .map(option => plain(option, 200).replace(OPTION_PREFIX, '')).filter(Boolean);
+  if (!question || !answer) return null;
+  const options = unlabel((Array.isArray(raw?.options) ? raw.options : []).map(option => plain(option, 400)).filter(Boolean));
   if (!options.length) return { question, options, answer, correct: -1 };
-  const label = OPTION_LABELS.indexOf(answer.replace(/[().、\s]/g, '').toUpperCase());
-  const named = options.findIndex(option => same(option, answer.replace(OPTION_PREFIX, '')));
-  const correct = named >= 0 ? named : label < options.length ? label : -1;
-  if (options.length < 2 || options.length > OPTION_LABELS.length || new Set(options.map(o => o.toLowerCase())).size !== options.length || correct < 0) {
-    throw new Error('考卷的選擇題選項有誤，請重新出題。');
+  const correct = answerIndex(answer, options);
+  if (options.length >= 2 && options.length <= OPTION_LABELS.length && new Set(options).size === options.length && correct >= 0) {
+    return { question, options, answer: options[correct], correct };
   }
-  return { question, options, answer: options[correct], correct };
+  const listed = options.map((option, i) => `${LETTERS[i] ?? i + 1}. ${option}`).join('　');
+  return { question: `${question}\n${listed}`, options: [], answer, correct: -1, written: true };
 }
 
 export function parseWorksheet(value) {
   const error = plain(value?.error, 200);
   if (error) throw new Error(error);
-  let left = MAX_QUESTIONS;
+  let left = MAX_QUESTIONS, skipped = 0, written = 0;
   const sections = (Array.isArray(value?.sections) ? value.sections : []).map(section => {
-    const questions = (Array.isArray(section?.questions) ? section.questions : []).slice(0, left).map(parseQuestion);
+    const questions = [];
+    for (const raw of Array.isArray(section?.questions) ? section.questions : []) {
+      if (questions.length >= left) break;
+      const q = parseQuestion(raw);
+      if (!q) { skipped++; continue; }
+      if (q.written) { written++; delete q.written; }
+      questions.push(q);
+    }
     left -= questions.length;
     return { title: plain(section?.title, 60), passage: plain(section?.passage, 4000), questions };
   }).filter(section => section.questions.length);
-  if (!sections.length) throw new Error('考卷沒有題目，請重新出題。');
-  return { title: plain(value?.title, 40) || '考卷', subject: plain(value?.subject, 12), sections };
+  if (!sections.length) throw new Error(skipped ? '考卷的題目都缺少答案，請重新出題。' : '考卷沒有題目，請重新出題。');
+  const notice = [skipped && `${skipped} 題缺少答案，已略過`, written && `${written} 題選項對不上，改成問答題`].filter(Boolean).join('；');
+  return { title: plain(value?.title, 40) || '考卷', subject: plain(value?.subject, 12), sections, notice: notice && `${notice}。` };
 }
 
 /* ---------- A4 排版（150 dpi） ---------- */
@@ -107,16 +147,19 @@ export function layoutWorksheet(sheet, measure, { answers = true } = {}) {
     const optionLines = columns > 1 ? labelled.map(label => [label]) : labelled.map(label => wrap(label, area));
     const rows = columns > 1 ? Math.ceil(labelled.length / columns) : optionLines.flat().length;
     const writeLine = !choice && !q.question.includes('__');
-    const h = lines.length * lh + rows * lh + (writeLine ? 70 : 0) + 30;
-    return { h, ops: top => {
-      const ops = [text(prefix, left, top + SIZE.body), ...lines.map((line, i) => text(line, left + indent, top + SIZE.body + i * lh))];
-      let y = top + lines.length * lh + SIZE.body;
-      if (columns > 1) labelled.forEach((label, i) => ops.push(text(label, left + indent + (i % columns) * area / columns, y + Math.floor(i / columns) * lh)));
-      else optionLines.flat().forEach((line, i) => ops.push(text(line, left + indent, y + i * lh)));
-      if (writeLine) { y += 58; ops.push(rule(left + indent, y, right)); }
-      return ops;
-    } };
+    // 逐行的小區塊：整題放得進一頁就整題一起換頁，比一頁還高才逐行換頁（見 place）
+    const parts = [
+      ...lines.map((line, i) => ({ h: lh, ops: top => [...(i ? [] : [text(prefix, left, top + SIZE.body)]), text(line, left + indent, top + SIZE.body)] })),
+      ...(columns > 1
+        ? Array.from({ length: rows }, (_, r) => ({ h: lh, ops: top => labelled.slice(r * columns, (r + 1) * columns)
+          .map((label, c) => text(label, left + indent + c * area / columns, top + SIZE.body)) }))
+        : optionLines.flat().map(line => ({ h: lh, ops: top => [text(line, left + indent, top + SIZE.body)] }))),
+      ...(writeLine ? [{ h: 70, ops: top => [rule(left + indent, top + SIZE.body + 58, right)] }] : []),
+      { h: 30, ops: () => [] },
+    ];
+    return group(parts);
   };
+  const group = parts => ({ parts, h: parts.reduce((sum, part) => sum + part.h, 0), ops: top => parts.flatMap(part => { const ops = part.ops(top); top += part.h; return ops; }) });
   const answerBlock = (q, number) => {
     const label = q.correct >= 0 ? `${OPTION_LABELS[q.correct]}. ${q.answer}` : q.answer;
     const indent = Math.ceil(measure(`${digits}. `, SIZE.body)), lines = wrap(label, width - indent), lh = lineHeight(SIZE.body);
@@ -126,6 +169,7 @@ export function layoutWorksheet(sheet, measure, { answers = true } = {}) {
   const pages = [[]];
   let y = PAGE.margin;
   const place = blocks => blocks.forEach((block, i) => {
+    if (block.parts && block.h > bottom - PAGE.margin) return place(block.parts); // 比一頁還高：逐行放
     const need = block.h + (block.keep ? blocks[i + 1]?.h || 0 : 0);
     if (y + need > bottom && y > PAGE.margin) { pages.push([]); y = PAGE.margin; }
     pages.at(-1).push(...block.ops(y));

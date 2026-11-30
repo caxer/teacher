@@ -855,7 +855,8 @@ const learningEntry = initLearningEntry({
   teach: text => startSolve({ text, note: '語音／文字', kind: 'auto' }),
   restore: record => studyUI.restore(record),
 });
-initWorksheet(entryBridge);
+// 考卷不碰黑板：只暫停播放，不中止還在跑的講解。
+initWorksheet({ ...entryBridge, pause: () => { closeAsk(); player.pause(); } });
 // 提示模式關閉對話窗後，仍不能透過播放器提前揭露解答。
 for (const id of ['t-play', 't-prev', 't-next', 't-answer', 'b-again', 't-ask']) $(id).addEventListener('click', e => {
   if (!hiddenLesson) return;

@@ -54,6 +54,12 @@ export function repairJson(text) {
   return out;
 }
 
+// 不修補的嚴格解析：給不用 LaTeX 的回覆（考卷），換行、tab 與 $ 金額照原樣；壞掉回傳 null。
+export function strictJson(text) {
+  const start = text.indexOf('{'), end = text.lastIndexOf('}');
+  try { return start < 0 ? null : JSON.parse(text.slice(start, end + 1)); } catch { return null; }
+}
+
 // 邊收邊解析：回覆還沒寫完時，先拿出已經完整的欄位（head）和步驟（steps），動畫就能先開始播。
 // 解析失敗的步驟放 null，讓步驟編號對得上。
 export function scanPartial(text) {
