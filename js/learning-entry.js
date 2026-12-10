@@ -1,7 +1,6 @@
 import { speech } from './speech.js';
-import { studyTask, currentSecrets, modelName, EFFORT } from './ai.js';
+import { runTask } from './ai.js';
 import { currentSettings } from './settings.js';
-import { logEvent } from './logger.js';
 import { library } from './library.js';
 import { normalizeLesson } from './lesson.js';
 import { quizCount, quizReview } from './quiz.js';
@@ -11,13 +10,11 @@ export function initLearningEntry(bridge) {
   const host = document.createElement('div');
   host.innerHTML = `
   <dialog class="study-dialog" id="learning-entry">
-    <form method="dialog" class="study-heading"><h2>說題目或學習範圍</h2><button class="btn">關閉</button></form>
-    <p>直接說出題目，或指定想學、想測驗的範圍。辨識後可以修改文字，再開始。</p>
+    <form method="dialog" class="study-heading"><h2 title="直接說出題目，或指定想學、想測驗的範圍。辨識後可以修改文字，再開始。">說題目或學習範圍</h2><button class="btn">關閉</button></form>
     <form id="learning-entry-form">
       <div class="entry-settings"><label>我要<select id="entry-mode"><option value="lesson">老師講解</option><option value="quiz">範圍測驗</option></select></label><label id="entry-count-field" hidden>題數<select id="entry-count"></select></label><label>語音輸入語言<select id="entry-language"><option value="zh-TW">中文</option><option value="en-US">英文</option></select></label></div>
-      <label for="entry-text">題目、主題或學習範圍<textarea id="entry-text" maxlength="5000" rows="4" placeholder="例如：雞兔共 10 隻，腳共 28 隻，兔子有幾隻？\n或：考我國中常用英文單字。" required></textarea></label>
+      <label for="entry-text" title="若要完全依照課本測驗，可貼上指定的單字表或教材內容。">題目、主題或學習範圍<textarea id="entry-text" maxlength="5000" rows="4" placeholder="例如：雞兔共 10 隻，腳共 28 隻，兔子有幾隻？\n或：考我國中常用英文單字。" required></textarea></label>
       <div class="entry-examples"><button class="mini" type="button" data-entry="教我一元一次方程式" data-mode="lesson">學習主題</button><button class="mini" type="button" data-entry="考我國中常用英文單字" data-mode="quiz">國中單字測驗</button><button class="mini" type="button" data-entry="測驗國中自然的光合作用觀念" data-mode="quiz">自然觀念測驗</button></div>
-      <p class="entry-note">若要完全依照課本測驗，可貼上指定的單字表或教材內容。</p>
       <p id="entry-status" role="status"></p>
       <div class="study-actions"><button class="btn" type="button" id="entry-mic" aria-pressed="false"><svg class="ic" aria-hidden="true"><use href="#i-mic"/></svg><span>開始說話</span></button><button class="btn primary" id="entry-submit" type="submit">開始講解</button><button class="btn" id="entry-resume" type="button" hidden>繼續上次測驗</button></div>
     </form>
@@ -168,27 +165,19 @@ export function initLearningEntry(bridge) {
     const id = 'scope-quiz';
     requests.get(id)?.abort();
     const ac = new AbortController(); requests.set(id, ac);
-    const model = bridge.model(), profile = currentSettings(), started = Date.now();
-    let outcome = { status: 'cancelled' };
     $(status).textContent = task === 'quiz' ? '老師正在依範圍出題…' : '老師正在檢查答案…';
     try {
-      const result = await studyTask({ task, context, model, profile, signal: ac.signal });
-      outcome = { status: 'done', usage: result.usage, usedModel: result.model, text: result.text };
-      if (ac.signal.aborted || !$(id).open || requests.get(id) !== ac) return null;
+      const result = await runTask({ task, context, model: bridge.model(), profile: currentSettings(), signal: ac.signal,
+        onLogin: message => { $(id).close(); bridge.login(message); },
+        log: { kind: task === 'quiz' ? 'practice' : 'check', note: '語音／文字範圍測驗', problem: context.scope || context.problem, question: context.studentAnswer } });
+      if (!result || ac.signal.aborted || !$(id).open || requests.get(id) !== ac) return null;
       $(status).textContent = '';
       return result;
     } catch (e) {
-      if (e.name !== 'AbortError') {
-        outcome = { status: 'error', error: e.message, usage: e.usage, usedModel: e.model };
-        if ($(id).open && requests.get(id) === ac) $(status).textContent = e.message;
-        if (e.code === 'login') { $(id).close(); bridge.login(e.message); }
-      }
+      if ($(id).open && requests.get(id) === ac) $(status).textContent = e.message;
       return null;
     } finally {
       if (requests.get(id) === ac) requests.delete(id);
-      logEvent(currentSecrets(), { kind: task === 'quiz' ? 'practice' : 'check',
-        note: '語音／文字範圍測驗', problem: context.scope || context.problem, question: context.studentAnswer,
-        model: modelName(bridge.modelId(model)), effort: EFFORT, profile, ms: Date.now() - started, ...outcome });
     }
   }
 

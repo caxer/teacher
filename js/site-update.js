@@ -1,4 +1,4 @@
-// HTML、CSS 與整個 ES module 圖使用同一發布版本；只在使用者點刷新時換頁。
+// 發布的網站才有版本（scripts/build-version.mjs）；本機預覽每次都讀最新檔案，不提醒。只在使用者點刷新時換頁。
 export function initSiteUpdate({ beforeRefresh = async () => {} } = {}) {
   const loaded = document.querySelector('meta[name="scan-solver-version"]')?.content;
   if (!loaded) return;

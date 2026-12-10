@@ -1,7 +1,6 @@
 // 考卷：選多張課本照片 → Claude 出題 → 預覽 → 存成 PDF 或 Word。
-import { studyTask, currentSecrets, modelName, EFFORT } from './ai.js';
+import { runTask } from './ai.js';
 import { currentSettings } from './settings.js';
-import { logEvent } from './logger.js';
 import { preparePhoto, exportJPEG } from './photo.js';
 import { MAX_PHOTOS, WORKSHEET_COUNTS, OPTION_LABELS, PAGE, layoutWorksheet, buildPdf, buildDocx } from './worksheet.js';
 
@@ -144,26 +143,21 @@ export function initWorksheet(bridge) {
 
   $('ws-start').onclick = async () => {
     if (!photos.length || request || !bridge.ready()) return;
-    const ac = request = new AbortController(), model = bridge.model(), profile = currentSettings(), started = Date.now();
+    const ac = request = new AbortController();
     const sent = photos.length, mode = $('ws-mode').value, context = mode === 'keep' ? { mode } : { mode, count: Number($('ws-count').value) };
-    let outcome = { status: 'cancelled' };
     renderPhotos();
     $('ws-status').textContent = mode === 'keep' ? '老師正在整理課本題目…' : '老師正在看課本出題…';
     try {
-      const result = await studyTask({ task: 'worksheet', context, images: photos.map(photo => photo.blob), model, profile, signal: ac.signal });
-      // 耗時只算到 AI 回覆，不含後面製作 PDF／Word 的時間。
-      outcome = { status: 'done', usage: result.usage, usedModel: result.model, text: result.text, ms: Date.now() - started };
-      if (ac.signal.aborted || !$('worksheet').open) return;
+      const result = await runTask({ task: 'worksheet', context, images: photos.map(photo => photo.blob), model: bridge.model(), profile: currentSettings(), signal: ac.signal,
+        onLogin: message => { $('worksheet').close(); bridge.login(message); },
+        log: { kind: 'worksheet', note: '照片考卷', problem: `${sent} 張照片，${mode === 'keep' ? '保留全部原題' : `${context.count} 題`}` } });
+      if (!result || ac.signal.aborted || !$('worksheet').open) return;
       sheet = result.value; showStep(true); renderPreview(); await prepareFiles();
     } catch (error) {
-      if (error.name === 'AbortError') return;
-      outcome = { status: 'error', error: error.message, usage: error.usage, usedModel: error.model, ms: Date.now() - started };
       $('ws-status').textContent = error.message;
-      if (error.code === 'login') { $('worksheet').close(); bridge.login(error.message); }
     } finally {
       if (request === ac) request = null;
       renderPhotos();
-      logEvent(currentSecrets(), { kind: 'worksheet', note: '照片考卷', problem: `${sent} 張照片，${mode === 'keep' ? '保留全部原題' : `${context.count} 題`}`, model: modelName(bridge.modelId(model)), effort: EFFORT, profile, ...outcome, ms: outcome.ms ?? Date.now() - started });
     }
   };
   $('ws-answers').onchange = () => { renderPreview(); prepareFiles(); };

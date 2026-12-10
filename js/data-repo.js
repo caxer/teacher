@@ -1,7 +1,6 @@
-// Resolve renamed data repositories after decryption; existing vaults stay valid.
+// 紀錄 repo 由 scan-solver-logs 改名為 teacher-data：解密後轉成新名稱，舊的專屬連結與 key.json 照常可用。
 export function dataRepoPath(repo) {
   const aliases = {
-    'caxer/shared-ledger-records': 'caxer/billing-data',
     'caxer/scan-solver-logs': 'caxer/teacher-data',
   };
   return aliases[repo] || repo;

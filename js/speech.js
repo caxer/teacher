@@ -3,7 +3,6 @@ import { readMs, wait } from './timing.js';
 import { normalizeVoice } from './voice-settings.js';
 
 const synth = typeof speechSynthesis !== 'undefined' ? speechSynthesis : null;
-const KEY = 'scan-solver.voice';
 const keep = new Set(); // Chrome 會把還沒念完的 utterance 回收掉，留著參考
 const finishes = new Map();
 let voices = [];
@@ -27,9 +26,8 @@ function rank(v) {
 function refresh() {
   try { allVoices = synth?.getVoices() ?? []; voices = allVoices.filter(v => rank(v) >= 0).sort((a, b) => rank(b) - rank(a)); }
   catch { voices = []; allVoices = []; }
-  let saved = '';
-  try { saved = localStorage.getItem(KEY) || ''; } catch { /* 沒有儲存空間 */ }
-  chosen = voices.find(v => v.name === (config.chinese || saved)) ?? voices[0] ?? null;
+  // 中文聲音只看管理頁的設定；空白（自動）就用排名最前面的台灣國語
+  chosen = voices.find(v => v.name === config.chinese) ?? voices[0] ?? null;
   notify();
 }
 const listeners = new Set();
@@ -139,12 +137,6 @@ export const speech = {
   get allVoices() { return allVoices; },
   get voice() { return chosen; },
   configure(value) { config = normalizeVoice(value); refresh(); },
-  setVoice(name) {
-    chosen = name ? voices.find(v => v.name === name) ?? voices[0] ?? null : voices[0] ?? null;
-    try { localStorage.setItem(KEY, name || ''); } catch { /* 沒有儲存空間 */ }
-    issue = '';
-    notify();
-  },
   onChange(fn) { listeners.add(fn); },
   async say(text, { rate = 1, ctl, lang = '' } = {}) {
     if (!this.ok || !text) return;

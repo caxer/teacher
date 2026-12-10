@@ -2,8 +2,7 @@ import { preparePhoto, exportJPEG, decodePhoto } from './photo.js';
 
 export function createPhotoEditor() {
   const dialog = document.createElement('dialog'); dialog.className = 'study-dialog'; dialog.id = 'photo-editor';
-  dialog.innerHTML = `<form method="dialog" class="study-heading"><h2>確認題目照片</h2><button class="btn" value="cancel" aria-label="取消照片">取消</button></form>
-    <p>拖曳框選要解的區域，再按「裁切」。也可以直接使用整張照片。</p>
+  dialog.innerHTML = `<form method="dialog" class="study-heading"><h2 title="拖曳框選要解的區域，再按「裁切」。也可以直接使用整張照片。">確認題目照片</h2><button class="btn" value="cancel" aria-label="取消照片">取消</button></form>
     <canvas id="crop-canvas" aria-label="題目照片，可拖曳框選裁切範圍"></canvas>
     <div class="study-actions"><button class="btn" id="photo-rotate" type="button">旋轉 90°</button><button class="btn" id="photo-crop" type="button" disabled>裁切框選區</button><button class="btn" id="photo-reset" type="button">還原</button><button class="btn primary" id="photo-use" type="button">使用這張照片</button></div>
     <p id="photo-edit-status" role="status"></p>`;

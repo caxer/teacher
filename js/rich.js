@@ -1,51 +1,69 @@
 // 文字排版：$…$ 是數學式（MathJax 轉成 SVG），**…** 是黃色重點，其他照原樣。
-// 黑板右邊的算式區用 HTML，左邊的畫布標籤用 SVG。MathJax 載不到時改用純文字近似。
+// 黑板右邊的算式區用 HTML，左邊的畫布標籤用 SVG。MathJax 載好之前與載不到時用純文字近似。
 
-// 完整版同源載入（npm run build:mathjax），不從 CDN 動態抓擴充；沿用本模組的 ?v= 版本，和其他程式一起更新
-const MATHJAX_SRC = new URL(`./vendor/mathjax-tex-svg-full.js${new URL(import.meta.url).search}`, import.meta.url).href;
 const NS = 'http://www.w3.org/2000/svg';
 const CJK = /[⺀-鿿豈-﫿＀-￯　-〿]/;
 
 let mathjax = null; // 載入成功後是 window.MathJax
+let loading = null, settle;
+// MathJax 載好前用純文字畫的元素 → 當時的內容；載完後沒被換掉的重畫一次。載完（成功或失敗）後是 null
+let waiting = new Map();
 
-export const mathReady = new Promise(resolve => {
-  if (typeof window === 'undefined') return resolve(false);
-  window.MathJax = {
-    tex: {
-      // html（\class、\style）、bbox（可帶任意 CSS）、require（\require{html} 會再打開）都用不到，關掉；\href 屬 base，輸出後再拆掉（見 inert）
-      packages: { '[+]': ['color', 'cancel'], '[-]': ['html', 'bbox', 'require'] },
-      inlineMath: [], displayMath: [],
-      macros: {
-        hl: ['{\\color[RGB]{255,213,74}{#1}}', 1],
-        red: ['{\\color[RGB]{255,154,143}{#1}}', 1],
-        blue: ['{\\color[RGB]{140,203,255}{#1}}', 1],
-        green: ['{\\color[RGB]{179,236,159}{#1}}', 1],
-        orange: ['{\\color[RGB]{255,176,103}{#1}}', 1],
-        degree: '^{\\circ}',
+/** MathJax 載好（true）或載不到（false）；本身不會開始載入。 */
+export const mathReady = new Promise(resolve => { settle = resolve; });
+
+/**
+ * MathJax 完整版（2.2MB，npm run build:mathjax）第一次遇到數學式才載入；同源，不從 CDN 動態抓擴充。
+ * 拍照列題時先呼叫，等 Claude 的時間就載好了。網址照 importmap 解析：發布時帶它自己的內容雜湊，沒改就沿用快取。
+ */
+export function loadMath() {
+  if (loading || typeof document === 'undefined') return;
+  loading = new Promise(resolve => {
+    window.MathJax = {
+      tex: {
+        // html（\class、\style）、bbox（可帶任意 CSS）、require（\require{html} 會再打開）都用不到，關掉；\href 屬 base，輸出後再拆掉（見 inert）
+        packages: { '[+]': ['color', 'cancel'], '[-]': ['html', 'bbox', 'require'] },
+        inlineMath: [], displayMath: [],
+        macros: {
+          hl: ['{\\color[RGB]{255,213,74}{#1}}', 1],
+          red: ['{\\color[RGB]{255,154,143}{#1}}', 1],
+          blue: ['{\\color[RGB]{140,203,255}{#1}}', 1],
+          green: ['{\\color[RGB]{179,236,159}{#1}}', 1],
+          orange: ['{\\color[RGB]{255,176,103}{#1}}', 1],
+          degree: '^{\\circ}',
+        },
       },
-    },
-    svg: { fontCache: 'local' },
-    options: { enableMenu: false },
-    startup: {
-      typeset: false,
-      ready() {
-        window.MathJax.startup.defaultReady();
-        window.MathJax.startup.promise.then(() => {
-          mathjax = window.MathJax;
-          document.head.append(mathjax.svgStylesheet());
-          labelCache.clear();
-          resolve(true);
-        }, () => resolve(false));
+      svg: { fontCache: 'local' },
+      options: { enableMenu: false },
+      startup: {
+        typeset: false,
+        ready() {
+          window.MathJax.startup.defaultReady();
+          window.MathJax.startup.promise.then(() => {
+            mathjax = window.MathJax;
+            document.head.append(mathjax.svgStylesheet());
+            labelCache.clear();
+            resolve(true);
+          }, () => resolve(false));
+        },
       },
-    },
-  };
-  const s = document.createElement('script');
-  s.src = MATHJAX_SRC;
-  s.async = true;
-  s.onerror = () => resolve(false);
-  document.head.append(s);
-  setTimeout(() => resolve(false), 12000);
-});
+    };
+    const s = document.createElement('script');
+    const src = './vendor/mathjax-tex-svg-full.js';
+    s.src = import.meta.resolve?.(src) ?? new URL(src, import.meta.url).href;
+    s.async = true;
+    s.onerror = () => resolve(false);
+    document.head.append(s);
+  });
+  loading.then(ok => {
+    const drawn = waiting;
+    waiting = null;
+    if (ok) for (const [el, { text, nodes }] of drawn) {
+      if (el.childNodes.length === nodes.length && nodes.every((node, i) => el.childNodes[i] === node)) renderRich(el, text);
+    }
+    settle(ok);
+  });
+}
 
 /* ---------- 切段 ---------- */
 
@@ -111,7 +129,7 @@ function inert(node) {
 
 // 一段 LaTeX → MathJax 的 <mjx-container>（每次給一份複本）；失敗回傳 null
 function mathContainer(tex) {
-  if (!mathjax) return null;
+  if (!mathjax) { loadMath(); return null; }
   tex = chalkColors(tex);
   let node = mathCache.get(tex);
   if (node === undefined) {
@@ -148,11 +166,13 @@ function textNodes(s, hlClass = 'hl') {
 
 export function renderRich(el, text) {
   const nodes = [];
+  let plain = false;
   for (const p of splitMath(text)) {
     if (!p.math) { nodes.push(...textNodes(p.s)); continue; }
     const m = mathContainer(p.s);
     if (m) nodes.push(m);
     else {
+      plain = true;
       const span = document.createElement('span');
       span.className = 'tex-fallback';
       span.textContent = texToText(p.s);
@@ -160,6 +180,8 @@ export function renderRich(el, text) {
     }
   }
   el.replaceChildren(...nodes);
+  if (plain && waiting) waiting.set(el, { text, nodes });
+  else waiting?.delete(el);
   return el;
 }
 

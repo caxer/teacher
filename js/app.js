@@ -1,9 +1,9 @@
 // 隨身小老師：拍照、選題，Claude 解完以後用黑板動畫一步一步講解，還可以追問。
-import { loggedIn, unlockWithKey, currentSecrets, listProblems, solve, followUp, MODELS, DEFAULT_MODEL, EFFORT, modelName, initializeLocalSession, isLocalSession } from './ai.js';
+import { loggedIn, unlockWithKey, currentSecrets, listProblems, solve, followUp, EFFORT, modelInfo, initializeLocalSession, isLocalSession } from './ai.js';
 import { logEvent, flushLogWrites, resumeLogEvents } from './logger.js';
 import { lessonFromText, normalizeFigure, normalizeHead, normalizeLesson, normalizeStep, scanPartial } from './lesson.js';
 import { Player } from './player.js';
-import { mathReady, renderRich, splitMath, texToText } from './rich.js';
+import { loadMath, mathReady, renderRich, splitMath, texToText } from './rich.js';
 import { speech } from './speech.js';
 import { preparePhoto } from './photo.js';
 import { createPhotoEditor } from './photo-editor.js';
@@ -32,7 +32,6 @@ let session = { ok: false, login: true };
 let authBusy = false;
 let choice = currentSettings().model;
 addEventListener('scan-solver-settings', () => { choice = currentSettings().model; });
-const modelInfo = id => MODELS.find(m => m.id === id) || MODELS.find(m => m.id === DEFAULT_MODEL);
 let current = null; // 黑板上的題目：{ lesson, source }
 let job = null;     // 正在解的題目：{ ac, source }
 let answerOnly = false;
@@ -59,10 +58,14 @@ function showHead({ title = '', subject = '', tag = '', problem = '', photo = nu
   if (photo) $('b-photo-img').src = photo;
 }
 
-function setStatus(text, center = false) {
+// retry：講到一半失敗時，停止鍵換成「重新講解」，訊息留著不自動消失
+function setStatus(text, center = false, retry = false) {
   $('b-status').hidden = !text;
   $('b-status').classList.toggle('center', center);
+  $('b-status').classList.toggle('failed', retry);
   if (text) $('b-status-text').textContent = text;
+  $('b-stop').hidden = retry;
+  $('b-status-retry').hidden = !retry;
 }
 
 function showError(title, text, { retry = false } = {}) {
@@ -275,13 +278,6 @@ function requireLogin(message = '') {
   loginScreen.show(message);
 }
 
-// 模型與強度由管理員設定，解題頁不顯示；實際用量與備援模型寫入管理紀錄。
-function renderBoardAI(asked, used) {
-  const name = modelInfo(asked).label, real = used ? modelName(used) : name;
-  $('board-ai').hidden = true;
-  $('board-ai').textContent = `Claude ${real} · effort ${EFFORT}${used && real !== name ? `（${name} 婉拒，改由 ${real} 接手）` : ''}`;
-}
-
 // source：{ blob, thumb, note, photoId }
 async function startSolve(source) {
   if (!session.ok) { notReady(); return; }
@@ -295,7 +291,6 @@ async function startSolve(source) {
   const hints = profile.mode === 'hints' && contentKind(source.kind) === 'problem';
   const me = (job = { ac, source, name: 'Claude', model: choice, eventId: crypto.randomUUID() });
   current = { lesson: null, source };
-  renderBoardAI(me.model);
   hideError();
   hideOverlays();
   showHead({ title: `${me.name} 正在看學習內容`, tag: source.note, photo: source.thumb });
@@ -331,15 +326,14 @@ async function startSolve(source) {
   const onStage = stage => {
     if (job === me && !player.total && stage === 'thinking') setStatus(shown.problem ? `${me.name} 正在整理教學重點` : looking(), true);
   };
-  // 使用紀錄：結束（完成、失敗、停止）時寫一筆，不收集位置。
-  const started = Date.now();
+  // 使用紀錄：結束（完成、失敗、停止）時寫一筆，不收集位置。金鑰先取好：API key 失效時會被清掉，這筆仍要寫得進去。
+  const started = Date.now(), keys = currentSecrets();
   let streamed = '', outcome = { status: 'cancelled' };
   try {
     const note = [source.note, source.correction && `學生修正／補充（以此為準）：${source.correction}`].filter(Boolean).join('\n');
     const res = await solve({ image: source.blob, text: source.text, note, kind: source.kind, model: me.model, profile, signal: ac.signal, onText: t => { streamed = t; onText(t); }, onStage });
     outcome = { status: 'done', usedModel: res.model, truncated: res.truncated, usage: res.usage, profile };
     if (job !== me) return;
-    renderBoardAI(me.model, res.model);
     onText(res.text);
     const lesson = lessonFromText(res.text);
     if (!lesson) throw new Error(res.truncated ? `${me.name} 寫太長被截斷了。請按「重新講解」，或改用 Opus 5.5。` : `${me.name} 的回覆格式不對。請按「重新講解」再試一次。`);
@@ -388,9 +382,10 @@ async function startSolve(source) {
     if (e.code === 'login') requireLogin(e.message);
     // refused：Claude 收回了已經寫的內容，黑板也要清掉
     if (player.total > 0 && !answerOnly && e.code !== 'refused') {
+      // 講到一半斷線：留下已經寫的步驟，狀態列給「重新講解」
       player.finish();
-      setStatus(`${me.name} 中途停了：${e.message}`);
-      setTimeout(() => { if (!job) setStatus(''); }, 8000);
+      setStatus(`${me.name} 中途停了：${e.message}`, false, e.code !== 'login');
+      if (e.code === 'login') setTimeout(() => { if (!job) setStatus(''); }, 8000);
     } else {
       await player.pause();
       if (e.code === 'refused') {
@@ -402,7 +397,7 @@ async function startSolve(source) {
     }
   } finally {
     if (job === me) job = null;
-    logEvent(currentSecrets(), { kind: 'solve', eventId: me.eventId, photoId: source.photoId, note: source.note || '', model: modelInfo(me.model).label, effort: EFFORT,
+    logEvent(keys, { kind: 'solve', eventId: me.eventId, photoId: source.photoId, note: source.note || '', model: modelInfo(me.model).label, effort: EFFORT,
       ...outcome, problem: source.text || '', correction: source.correction || '', text: streamed, ms: Date.now() - started });
   }
 }
@@ -410,6 +405,7 @@ async function startSolve(source) {
 const resolveCurrent = () => { if (current?.source) startSolve(current.source); };
 $('b-retry').addEventListener('click', resolveCurrent);
 $('b-resolve').addEventListener('click', resolveCurrent);
+$('b-status-retry').addEventListener('click', resolveCurrent);
 $('b-stop').addEventListener('click', () => {
   if (!job) return;
   job.ac.abort();
@@ -450,6 +446,7 @@ let listJob = null;
 // 先請 Claude 列出照片裡的題目，在黑板上讓人點；只有一題就直接解
 async function listAndPick(blob, thumb) {
   if (!session.ok) { notReady(); return; }
+  loadMath();
   listJob?.abort();
   const ac = (listJob = new AbortController());
   const id = `p${Date.now()}`;
@@ -457,7 +454,7 @@ async function listAndPick(blob, thumb) {
   photos.set(id, p);
   showPick(id);
   scrollToBoard();
-  const started = Date.now(), model = choice;
+  const started = Date.now(), model = choice, keys = currentSecrets();
   let status = 'cancelled';
   try {
     Object.assign(p, await listProblems({ image: blob, model, signal: ac.signal }));
@@ -474,7 +471,7 @@ async function listAndPick(blob, thumb) {
     p.listing = false;
     if (listJob === ac) listJob = null;
     // 使用紀錄：照片只在列題時存一次，解題紀錄用 photoId 對回來
-    logEvent(currentSecrets(), { kind: 'list', photoId: id, photo: blob, model: modelInfo(model).label, effort: EFFORT, status,
+    logEvent(keys, { kind: 'list', photoId: id, photo: blob, model: modelInfo(model).label, effort: EFFORT, status,
       usedModel: p.model || '', usage: p.usage, problems: p.problems || [], error: p.error, ms: Date.now() - started });
   }
   if (pickFor !== id) return;
@@ -668,7 +665,7 @@ async function sendAsk(text) {
   const ac = (ask.ac = new AbortController());
   renderAsk();
   renderAskForm();
-  const started = Date.now(), model = choice, step = player.viewing;
+  const started = Date.now(), model = choice, step = player.viewing, keys = currentSecrets();
   let used = '', usage;
   try {
     const r = await followUp({ image: source.blob, sourceText: source.text, lesson, history, question, model, profile: studyProfile(), step, signal: ac.signal,
@@ -696,7 +693,7 @@ async function sendAsk(text) {
       const turns = ask.turns.map(({ q, a, status, error }) => ({ q, a, status, error }));
       library.update(current.id, { turns }).catch(e => studyUI.notice(e.message));
     }
-    logEvent(currentSecrets(), { kind: 'ask', photoId: source.photoId, note: source.note || '', title: lesson.title || '', question, text: turn.a,
+    logEvent(keys, { kind: 'ask', photoId: source.photoId, note: source.note || '', title: lesson.title || '', question, text: turn.a,
       model: modelInfo(model).label, effort: EFFORT, usedModel: used, usage, step, status: turn.status, error: turn.error || '', ms: Date.now() - started });
   }
 }
@@ -821,7 +818,7 @@ async function openWithKey(key, fresh) {
 /* ---------- 題庫與學習工具 ---------- */
 const editPhoto = createPhotoEditor();
 const studyUI = initStudyUI({
-  current: () => current, busy: () => Boolean(job), model: () => choice, modelId: id => modelInfo(id).model,
+  current: () => current, busy: () => Boolean(job), model: () => choice, login: requireLogin,
   pause: () => { closeAsk(); player.pause(); }, solve: startSolve,
   async restore(record) {
     await showLesson(normalizeLesson(record.lesson), { autoplay: false });
@@ -832,7 +829,7 @@ const studyUI = initStudyUI({
     }
     ask.lesson = current.lesson; ask.turns = record.turns || [];
     showHead({ title: current.lesson.title, subject: current.lesson.subject, problem: current.lesson.problem, photo: current.source?.thumb });
-    renderBoardAI(choice, record.usedModel); player.emit(); showAnswer('播放講解');
+    player.emit(); showAnswer('播放講解');
   },
   async reveal(owner) {
     if (current !== owner) return;
@@ -843,7 +840,7 @@ const studyUI = initStudyUI({
 });
 const entryBridge = {
   ready: () => { if (session.ok) return true; requireLogin(); return false; },
-  login: requireLogin, model: () => choice, modelId: id => modelInfo(id).model,
+  login: requireLogin, model: () => choice,
   pause: () => {
     closeAsk(); listJob?.abort(); listJob = null; hidePick();
     const interrupted = Boolean(job); job?.ac.abort(); job = null;
@@ -874,7 +871,6 @@ async function init() {
   // 本機未設定 API key 時仍可開管理頁；要用 AI 時才顯示設定提示。
   session = loggedIn() ? { ok: true, login: false } : { ok: false, login: !isLocalSession() };
   renderSession();
-  if (isLocalSession() && !loggedIn()) $('tip').textContent = '本機未設定，請執行 npm run setup。';
   if (!isLocalSession()) {
     // LINE 等內建瀏覽器帶著連結開啟：先請使用者改用瀏覽器，選「先在這裡使用」才讀金鑰。
     await OpenGuide.gate();
@@ -884,8 +880,8 @@ async function init() {
     if (found) await openWithKey(found.key, found.fresh);
     if (session.ok) OpenGuide.afterLogin({ fresh: !!found?.fresh });
   }
-  showHead({ title: '隨身小老師', problem: '拍照、相簿或語音開始學習；也可以說「考我國中常用單字」。' });
-  // 字型和數學式好了再量一次字寬
+  showHead({ title: '隨身小老師', problem: isLocalSession() && !loggedIn() ? '本機未設定，請在電腦執行 npm run setup。' : '拍照、相簿或語音開始學習；也可以說「考我國中常用單字」。' });
+  // 字型和數學式（第一次遇到才載入）好了再量一次字寬
   mathReady.then(() => player.refresh());
   document.fonts?.ready.then(() => player.refresh());
   const recordId = new URL(location.href).searchParams.get('lesson');

@@ -2,7 +2,7 @@ import { parseQuiz } from './quiz.js';
 export const METHODS = ['依課本方法', '更簡單', '用畫圖', '用方程式'];
 export function normalizeProfile(p = {}) {
   if (!p || typeof p !== 'object') p = {};
-  return { method: METHODS.includes(p.method) ? p.method : METHODS[0], mode: p.mode === 'hints' ? 'hints' : 'lesson' };
+  return { method: METHODS.includes(p.method) ? p.method : METHODS[0], mode: p.mode === 'lesson' ? 'lesson' : 'hints' };
 }
 export function profileText(profile) {
   const p = normalizeProfile(profile);

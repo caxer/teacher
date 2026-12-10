@@ -126,7 +126,6 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 .app[data-view="phone"] .top { flex-wrap: wrap; gap: 12px; }
-.board-ai { margin: 2px 0 8px; color: var(--chalk-dim); font: .8rem/1.5 var(--font-ui); overflow-wrap: anywhere; }
 
 /* ---------- 版面 ---------- */
 .layout {
@@ -181,7 +180,6 @@ button { cursor: pointer; }
 .photo-actions .ic { width: 22px; height: 22px; }
 /* 這一排比 480px 窄（手機、桌機左欄）就改成圖示在上、文字在下：本機多「管理」共 6 顆，橫排要約 472px */
 @container shoot (max-width: 480px) { .photo-actions { gap: 6px; } .photo-actions .btn.big { flex-direction: column; gap: 2px; min-height: 58px; padding-inline: 2px; font-size: .86rem; } }
-.tip { margin: 0; font-size: .84rem; color: var(--muted); text-align: center; }
 /* 矮螢幕（手機橫拿）：黑板留多一點高度 */
 @media (max-height: 480px) {
   .shoot-panel { align-items: stretch; gap: 10px; }
@@ -364,6 +362,8 @@ button { cursor: pointer; }
   .b-status { white-space: normal; }
 }
 .chalk-dots { display: inline-flex; gap: 5px; }
+.b-status.failed .chalk-dots { display: none; }
+.b-status .mini { flex: none; white-space: nowrap; }
 .chalk-dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--chalk-yellow); animation: dot 1.2s infinite ease-in-out; }
 .chalk-dots i:nth-child(2) { animation-delay: .15s; }
 .chalk-dots i:nth-child(3) { animation-delay: .3s; }
@@ -436,7 +436,6 @@ button { cursor: pointer; }
 .b-pick-head img { width: 96px; height: 72px; object-fit: cover; border-radius: 6px; border: 1.5px solid var(--chalk-dim); flex: none; background: #0d1411; }
 .b-pick-text { min-width: 0; flex: 1; }
 .b-pick-title { margin: 0; font: 700 clamp(1.15rem, 2vw, 1.5rem)/1.35 var(--font-board); color: var(--chalk-yellow); }
-.b-pick-hint { margin: 2px 0 0; font: 400 .92rem/1.4 var(--font-board); color: var(--chalk-dim); }
 .b-pick-list {
   list-style: none;
   margin: 0;
@@ -571,7 +570,7 @@ html:not([data-answer-view="true"]), html:not([data-answer-view="true"]) body { 
 }
 .board-content { height: 100%; display: flex; flex-direction: column; min-width: 0; transform-origin: top left; }
 .top { flex: none; }
-.board-head, .board-ai, .problem { flex: none; }
+.board-head, .problem { flex: none; }
 .board-work { flex: 1; min-height: 0; display: block; }
 .board-body { align-content: start; }
 .board-content .fig { max-height: 220px; }
@@ -584,7 +583,6 @@ html:not([data-answer-view="true"]), html:not([data-answer-view="true"]) body { 
 @media (min-width: 961px) {
   .app[data-view="phone"] .layout { grid-template-rows: minmax(0, 1fr); gap: 20px; }
 }
-.app[data-view="phone"] .tip { display: none; }
 .app[data-view="phone"] .desk-content { gap: 0; }
 .board-work:has(.b-pick:not([hidden])) > .board-body,
 .board-work:has(.b-pick:not([hidden])) > .board-foot { display: none; }
@@ -677,7 +675,6 @@ html:not([data-answer-view="true"]), html:not([data-answer-view="true"]) body { 
 .entry-settings label { margin-block: 4px; }
 .entry-examples { display: flex; flex-wrap: wrap; gap: 6px; }
 .entry-examples .mini { border-radius: 8px; white-space: normal; }
-.study-dialog .entry-note { font-size: .85rem; color: #b9cabe; }
 .study-dialog [aria-pressed="true"] { border-color: #ffd54a; color: #ffd54a; }
 .quiz-question { padding: 14px; border: 1px solid #759081; border-radius: 10px; font-size: 1.15rem; line-height: 1.7; overflow-wrap: anywhere; }
 .quiz-explanation { padding: 12px; border-radius: 10px; background: #182d23; line-height: 1.7; white-space: pre-line; overflow-wrap: anywhere; }
@@ -689,7 +686,8 @@ html:not([data-answer-view="true"]), html:not([data-answer-view="true"]) body { 
 .study-dialog .btn.primary { color: #182d23; background: #ffd54a; border-color: #ffd54a; }
 .study-actions, .study-filters, .ask-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .study-filters input { flex: 1; width: auto; }.study-filters select { width: auto; }
-.library-card { border-top: 1px solid #759081; padding: 14px 0; }.library-card h3 { margin: 0; }.library-card p { max-height: 110px; overflow: auto; }
+.library-card { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 10px; border-top: 1px solid #759081; padding: 14px 0; }.library-card h3 { margin: 0; }.library-card p { max-height: 110px; overflow: auto; }
+.library-card.has-thumb { grid-template-columns: 64px minmax(0, 1fr); }.library-card > img { width: 64px; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 8px; }.library-card > .study-actions { grid-column: 1 / -1; }
 .ws-photos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .ws-photo, .ws-add { position: relative; aspect-ratio: 3 / 4; border-radius: 8px; overflow: hidden; }
 .ws-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }

@@ -57,6 +57,9 @@ const utf8b64 = text => {
 
 let queue = Promise.resolve();
 const staged = new Set(), sending = new Map(), active = new Set();
+// GitHub 回 401／403（token 失效、沒權限或額度用完）後，這次開啟不再補送，免得每換一頁就重送一輪。
+let remoteRefused = false;
+const KEEP_DAYS = 30;
 
 // 切頁只等待 IndexedDB 寫入，不等待網路。
 export async function flushLogWrites() { await Promise.all([...staged]); }
@@ -85,7 +88,7 @@ async function saveLocal(item) {
 }
 async function saveRemote(item, secrets) {
   if (!item.remote) return true;
-  if (!secrets?.github?.token || dataRepoPath(secrets.github.repo) !== dataRepoPath(item.repo)) return false;
+  if (remoteRefused || !secrets?.github?.token || dataRepoPath(secrets.github.repo) !== dataRepoPath(item.repo)) return false;
   const key = `remote:${item.id}`;
   if (sending.has(key)) return sending.get(key);
   const send = async () => {
@@ -109,6 +112,7 @@ async function saveRemote(item, secrets) {
             saved = previous.ok && JSON.stringify(await previous.json()) === JSON.stringify(sealed);
           }
           if (saved) { await logOutbox.patch(item.id, { remote: false }); item.remote = false; return true; }
+          if ([401, 403].includes(res.status)) { remoteRefused = true; console.warn(`GitHub 拒絕寫入紀錄（${res.status}），這次開啟不再補送`); }
           if (![409, 422].includes(res.status)) break;
         } catch (e) { if (attempt === 3) console.warn('雲端紀錄稍後重試', e); }
         if (attempt < 3) await new Promise(r => setTimeout(r, 400 * attempt + Math.random() * 400));
@@ -123,13 +127,14 @@ async function saveRemote(item, secrets) {
   try { return await run; } finally { sending.delete(key); }
 }
 
-// 到下一頁或恢復連線後補送；本機寫入不被雲端佇列阻塞。
+// 到下一頁或恢復連線後補送；本機寫入不被雲端佇列阻塞。超過 KEEP_DAYS 天還送不出去的就丟掉。
 export async function resumeLogEvents({ local = isLocalSession(), secrets = currentSecrets(), waitForRemote = false } = {}) {
   try {
     await flushLogWrites();
     const pending = (await logOutbox.list()).filter(item => !active.has(item.id)).sort((a, b) => a.record.time.localeCompare(b.record.time));
-    const remote = [];
+    const remote = [], expired = Date.now() - KEEP_DAYS * 86400000;
     for (const item of pending) {
+      if (Date.parse(item.record.time) < expired) { await logOutbox.remove(item.id); continue; }
       if (item.local && local) await saveLocal(item);
       remote.push(saveRemote(item, secrets));
     }
@@ -138,15 +143,16 @@ export async function resumeLogEvents({ local = isLocalSession(), secrets = curr
 }
 addEventListener('online', () => { void resumeLogEvents(); });
 
-// entry：{ kind, location?（Promise 或值）, photo?（Blob）, ...其他欄位 }
+// entry：{ kind, photo?（Blob）, ...其他欄位 }；不收集位置
 export function logEvent(secrets, entry) {
   const local = isLocalSession(), remote = Boolean(secrets?.github?.token && secrets?.adminPublicKey);
   if (!local && !remote) return Promise.resolve(false);
   const now = new Date(), id = entry.eventId || crypto.randomUUID(), t = parts(now);
-  const { photo, location, ...rest } = entry;
-  const item = { id, local, remote, repo: dataRepoPath(secrets?.github?.repo), publicKey: secrets?.adminPublicKey, photo,
+  const { photo, ...rest } = entry;
+  // 照片只給本機紀錄（雲端紀錄不帶照片），手機上不存進待送區。
+  const item = { id, local, remote, repo: dataRepoPath(secrets?.github?.repo), publicKey: secrets?.adminPublicKey, photo: local ? photo : undefined,
     path: `logs/${t.year}-${t.month}-${t.day}/${t.hour}${t.minute}${t.second}-${entry.kind}-${id.replaceAll('-', '').slice(0, 8)}.json`,
-    record: { time: now.toISOString(), ...rest, eventId: id, device: device || basicDevice(), location: null } };
+    record: { time: now.toISOString(), ...rest, eventId: id, device: device || basicDevice() } };
   const ready = logOutbox.put(item);
   active.add(id);
   staged.add(ready);
@@ -155,7 +161,6 @@ export function logEvent(secrets, entry) {
     try {
       await ready;
       item.record.device = await deviceInfo();
-      item.record.location = await location ?? null;
       await logOutbox.patch(id, { record: item.record });
       const pending = await logOutbox.get(id);
       if (!pending) return true;

@@ -21,6 +21,7 @@ export const logOutbox = {
   put: item => transaction('readwrite', store => store.put(item)),
   get: id => transaction('readonly', store => store.get(id)),
   list: () => transaction('readonly', store => store.getAll()),
+  remove: id => transaction('readwrite', store => store.delete(id)),
   async patch(id, changes) {
     return transaction('readwrite', store => {
       const request = store.get(id);

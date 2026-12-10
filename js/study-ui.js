@@ -1,7 +1,7 @@
 import { library } from './library.js';
 import { normalizeProfile } from './study.js';
 import { currentSettings } from './settings.js';
-import { studyTask, currentSecrets, modelName, EFFORT } from './ai.js';
+import { runTask, currentSecrets } from './ai.js';
 import { logEvent } from './logger.js';
 import { renderRich } from './rich.js';
 
@@ -21,8 +21,7 @@ export function initStudyUI(bridge) {
     <div id="hints-problem"></div><p id="hints-progress"></p><div id="hints-question"></div><p id="hints-clue" hidden></p>
     <form id="hints-form"><label>你的答案<input id="hints-answer" maxlength="1500" autocomplete="off" required></label><button class="btn primary" id="hints-check">檢查答案</button></form>
     <p id="hints-feedback" role="status"></p><div class="study-actions"><button class="btn" id="hints-clue-button">給我一點提示</button><button class="btn" id="hints-next" disabled>下一關</button><button class="btn" id="hints-reveal">看完整講解</button><button class="btn" id="hints-retry" hidden>重新取得提示</button></div></dialog>
-  <dialog class="study-dialog" id="study-practice"><form method="dialog" class="study-heading"><h2>出題練習</h2><button class="btn">關閉</button></form>
-    <p>依目前學習內容出一道練習題，先作答，再看提示與解析。</p>
+  <dialog class="study-dialog" id="study-practice"><form method="dialog" class="study-heading"><h2 title="依目前學習內容出一道練習題，先作答，再看提示與解析。">出題練習</h2><button class="btn">關閉</button></form>
     <div id="practice-problem"></div><div id="practice-hint" hidden></div>
     <form id="practice-form"><label>你的答案<textarea id="practice-answer" maxlength="1500" required></textarea></label><button class="btn primary" id="practice-check">提交答案</button></form>
     <p id="practice-feedback" role="status"></p><div class="study-actions"><button class="btn" id="practice-clue">提示</button><button class="btn" id="practice-reveal">揭曉答案與解析</button><button class="btn" id="practice-new">再出一題</button></div><div id="practice-solution" hidden></div></dialog>
@@ -46,25 +45,19 @@ export function initStudyUI(bridge) {
   async function request(task, context, dialog, status, owner) {
     requests.get(dialog)?.abort();
     const ac = new AbortController(); requests.set(dialog, ac);
-    const model = bridge.model(), settings = studyProfile(), started = Date.now();
-    let outcome = { status: 'cancelled' };
     $(status).textContent = 'Claude 正在準備…';
     try {
-      const r = await studyTask({ task, context, model, profile: settings, signal: ac.signal });
-      outcome = { status: 'done', usage: r.usage, usedModel: r.model, text: r.text };
-      if (ac.signal.aborted || !$(dialog).open) return null;
+      const r = await runTask({ task, context, model: bridge.model(), profile: studyProfile(), signal: ac.signal,
+        onLogin: message => { $(dialog).close(); bridge.login(message); },
+        log: { kind: task, photoId: owner?.source?.photoId, title: owner?.lesson?.title, question: context.studentAnswer, problem: context.problem } });
+      if (!r || ac.signal.aborted || !$(dialog).open) return null;
       $(status).textContent = '';
       return r.value;
     } catch (e) {
-      if (e.name !== 'AbortError') {
-        outcome = { status: 'error', error: e.message, usage: e.usage, usedModel: e.model };
-        if ($(dialog).open && requests.get(dialog) === ac) $(status).textContent = e.message;
-      }
+      if ($(dialog).open && requests.get(dialog) === ac) $(status).textContent = e.message;
       return null;
     } finally {
       if (requests.get(dialog) === ac) requests.delete(dialog);
-      logEvent(currentSecrets(), { kind: task === 'check' ? 'check' : task, photoId: owner?.source?.photoId, title: owner?.lesson?.title,
-        question: context.studentAnswer, problem: context.problem, model: modelName(bridge.modelId(model)), effort: EFFORT, profile: settings, ms: Date.now() - started, ...outcome });
     }
   }
   const contextOf = owner => ({ kind: owner.lesson.kind, problem: owner.lesson.problem, answer: owner.lesson.answer, steps: owner.lesson.steps.map(s => ({ say: s.say, write: s.write })) });
@@ -85,8 +78,11 @@ export function initStudyUI(bridge) {
       const shown = records.filter(r => `${r.lesson.title} ${r.lesson.problem} ${r.lesson.subject}`.toLowerCase().includes(query) && (filter === 'all' || r[filter]));
       $('library-status').textContent = `${shown.length} 份`;
       $('library-list').replaceChildren(...shown.map(r => {
-        const card = el('article'); card.className = 'library-card';
-        card.append(el('h3', r.lesson.title), el('p', `${r.lesson.subject || ''} · ${new Date(r.created).toLocaleString('zh-TW')}${r.favorite ? ' · 已收藏' : ''}${r.review ? ' · 待複習' : ''}`), el('p', r.lesson.problem));
+        const card = el('article'), info = el('div'); card.className = 'library-card';
+        // 拍照的題目附上當時的縮圖：找「那一題」看照片比讀標題快
+        if (r.source?.thumb) { const thumb = el('img'); thumb.src = r.source.thumb; thumb.alt = ''; card.classList.add('has-thumb'); card.append(thumb); }
+        info.append(el('h3', r.lesson.title), el('p', `${r.lesson.subject || ''} · ${new Date(r.created).toLocaleString('zh-TW')}${r.favorite ? ' · 已收藏' : ''}${r.review ? ' · 待複習' : ''}`), el('p', r.lesson.problem));
+        card.append(info);
         const actions = el('div'); actions.className = 'study-actions';
         const button = (label, fn) => { const b = el('button', label); b.className = 'btn'; b.onclick = () => Promise.resolve().then(fn).catch(e => { $('library-status').textContent = e.message; }); actions.append(b); };
         button('重播講解', async () => { await bridge.restore(r); $('study-library').close(); notice('已載入題庫講解，重播不使用 API。'); });

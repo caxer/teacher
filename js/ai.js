@@ -8,18 +8,13 @@ import { unlock } from './config.js';
 import { normalizeDataCredentials } from './data-repo.js';
 import { profileText, parseStudy, STUDY_INSTRUCTIONS } from './study.js';
 import { MODELS, FALLBACK, currentSettings } from './settings.js';
-export { MODELS } from './settings.js';
+// logger.js 也 import 這裡；兩邊只在函式裡用到對方，載入順序不影響。
+import { logEvent } from './logger.js';
 
-export const DEFAULT_MODEL = 'haiku';
+const DEFAULT_MODEL = 'haiku';
 export let EFFORT = currentSettings().effort;
 addEventListener('scan-solver-settings', () => { EFFORT = currentSettings().effort; });
-const modelInfo = id => MODELS.find(m => m.id === id) || MODELS.find(m => m.id === DEFAULT_MODEL);
-
-// claude-haiku-5-5 → Haiku 5.5
-export function modelName(id) {
-  const m = /claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/i.exec(id || '');
-  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}` : id || '';
-}
+export const modelInfo = id => MODELS.find(m => m.id === id) || MODELS.find(m => m.id === DEFAULT_MODEL);
 
 /* ---------- 專屬連結解鎖 ---------- */
 
@@ -176,10 +171,32 @@ export async function studyTask({ task, context, images = [], model, profile, si
   // 考卷不用 LaTeX：先嚴格解析，課文的換行、tab 才不會被 repairJson 當成 \n、\t 開頭的指令
   const value = (task === 'worksheet' && strictJson(r.text)) || scanPartial(r.text).value;
   try {
-    // worksheet.js 載入 rich.js 時就會下載 MathJax；只有真的出考卷才動態載入，管理頁才不會跟著下載。
+    // 考卷解析只有出考卷才用到，用到才載入。
     const parsed = task === 'worksheet'
       ? (await import('./worksheet.js')).parseWorksheet(value, context)
       : parseStudy(task, value, context);
     return { ...r, value: parsed };
   } catch (e) { throw Object.assign(e, { usage: r.usage, model: r.model }); }
+}
+
+/**
+ * 複習、語音測驗、考卷共用：送一次 studyTask，結束時（完成、失敗、停止）寫一筆使用紀錄（log 是這筆的欄位）。
+ * 金鑰在送出前就取好：API key 失效時 apiFailure 會清掉記憶體裡的金鑰，失效這筆紀錄仍要寫得進去；失效時呼叫 onLogin 回到登入畫面。
+ * 回傳 studyTask 的結果，停止回傳 null；失敗丟出錯誤（訊息是給人看的中文）。耗時只算到 AI 回覆（考卷不含製作檔案）。
+ */
+export async function runTask({ task, context, images, model, profile, signal, log, onLogin }) {
+  const keys = secrets, started = Date.now();
+  let outcome = { status: 'cancelled' };
+  try {
+    const r = await studyTask({ task, context, images, model, profile, signal });
+    outcome = { status: 'done', usage: r.usage, usedModel: r.model, text: r.text };
+    return r;
+  } catch (e) {
+    if (e.name === 'AbortError') return null;
+    outcome = { status: 'error', error: e.message, usage: e.usage, usedModel: e.model };
+    if (e.code === 'login') onLogin(e.message);
+    throw e;
+  } finally {
+    logEvent(keys, { ...log, model: modelInfo(model).label, effort: EFFORT, profile, ...outcome, ms: Date.now() - started });
+  }
 }
