@@ -12,14 +12,15 @@ export function validKeyFile(file) {
 }
 
 const missing = () => new Error('找不到 key.json。請管理員先在電腦上執行 npm run setup，再發布。');
-// 連不到網站（離線、GitHub Pages 暫時 5xx）不是設定問題：開啟流程看到 code: 'offline' 會在網路恢復後自動再試。
+// 只有 404 是還沒設定；連不到網站（離線、GitHub Pages 暫時 5xx、429 等）不是設定問題：開啟流程看到 code: 'offline' 會在網路恢復後自動再試。
+// 不能反過來把沒見過的狀態碼當成沒設定：那句說明會叫人重跑 setup，所有連結就得重發。
 const offline = () => Object.assign(new Error('連不到網站，網路恢復後會自動再試。'), { code: 'offline' });
 
 export async function loadKeyFile() {
   let res, file;
   try { res = await fetch('key.json', { cache: 'no-store' }); } catch { throw offline(); }
-  if (res.status >= 500) throw offline();
-  if (!res.ok) throw missing();
+  if (res.status === 404) throw missing();
+  if (!res.ok) throw offline();
   try { file = await res.json(); } catch (error) { throw error instanceof SyntaxError ? missing() : offline(); }
   if (!validKeyFile(file)) throw new Error('key.json 是舊格式，請管理員在電腦上執行 npm run link -- add 後重新發布。');
   return file;
