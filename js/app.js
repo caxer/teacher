@@ -12,6 +12,7 @@ import { studyProfile, initStudyUI } from './study-ui.js';
 import { currentSettings, refreshSettings } from './settings.js';
 import { CONTENT_KINDS, contentKind } from './learning.js';
 import { initLearningEntry } from './learning-entry.js';
+import { canListen, listen, isListening, stopListening } from './listen.js';
 import { initWorksheet } from './worksheet-ui.js';
 import { initSiteUpdate } from './site-update.js';
 import { initLoginScreen } from './login-screen.js';
@@ -37,7 +38,7 @@ let job = null;     // 正在解的題目：{ ac, source }
 let answerOnly = false;
 let hiddenLesson = false;
 // 追問：lesson 是哪一份講解的對話；turns 是 [{ q, a, status, error }]
-const ask = { open: false, lesson: null, turns: [], ac: null, recog: null };
+const ask = { open: false, lesson: null, turns: [], ac: null };
 player.voice = prefs.voice ?? currentSettings().voice.enabled;
 speech.configure(currentSettings().voice);
 addEventListener('scan-solver-settings', () => {
@@ -68,11 +69,16 @@ function setStatus(text, center = false, retry = false) {
   $('b-status-retry').hidden = !retry;
 }
 
+// retry：true 重講目前這題（「重新講解」）；給函式就按它重試（「再試一次」，例如用同一張照片重新列題）
+let errorRetry = null;
 function showError(title, text, { retry = false } = {}) {
   $('b-error').hidden = false;
   $('b-error-title').textContent = title;
   $('b-error-text').textContent = text || '';
-  $('b-retry').hidden = !retry;
+  $('b-error-text').hidden = !text;
+  errorRetry = retry === true ? resolveCurrent : retry || null;
+  $('b-retry').hidden = !errorRetry;
+  $('b-retry-label').textContent = retry === true ? '重新講解' : '再試一次';
   $('b-answer').hidden = true;
 }
 const hideError = () => { $('b-error').hidden = true; };
@@ -403,7 +409,7 @@ async function startSolve(source) {
 }
 
 const resolveCurrent = () => { if (current?.source) startSolve(current.source); };
-$('b-retry').addEventListener('click', resolveCurrent);
+$('b-retry').addEventListener('click', () => errorRetry?.());
 $('b-resolve').addEventListener('click', resolveCurrent);
 $('b-status-retry').addEventListener('click', resolveCurrent);
 $('b-stop').addEventListener('click', () => {
@@ -412,7 +418,7 @@ $('b-stop').addEventListener('click', () => {
   job = null;
   setStatus('');
   player.finish();
-  if (!player.total) showError('已經停止', '要繼續學習的話，重新拍一次就可以了。');
+  if (!player.total) showError('已經停止', '', { retry: true });
 });
 
 function scrollToBoard() {
@@ -464,6 +470,8 @@ async function listAndPick(blob, thumb) {
     if (e.name === 'AbortError') return;
     status = 'error';
     if (e.code === 'login') requireLogin(e.message);
+    // 斷線、Claude 忙這類失敗和「辨識出 0 題」分開：照片還在記憶體，可以直接再試。
+    p.failed = true;
     p.problems = [];
     p.error = e.message;
     p.usage = e.usage; p.model = e.model;
@@ -539,6 +547,13 @@ function renderPick() {
     list.replaceChildren(wait);
     return;
   }
+  if (p.failed) {
+    const id = pickFor;
+    hidePick();
+    showHead({ title: '沒連上老師', photo: p.thumb });
+    showError('辨識沒有完成', p.error, { retry: () => { photos.delete(id); listAndPick(p.blob, p.thumb); } });
+    return;
+  }
   if (!p.problems.length) {
     hidePick();
     showHead({ title: '需要更清楚的照片', photo: p.thumb });
@@ -577,8 +592,7 @@ $('t-questions').addEventListener('click', returnToQuestions);
 
 /* ---------- 追問 ---------- */
 
-const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-$('ask-mic').hidden = !Recognition;
+$('ask-mic').hidden = !canListen;
 const askHint = text => { $('ask-hint').textContent = text; };
 
 function openAsk() {
@@ -600,7 +614,7 @@ function openAsk() {
 function closeAsk() {
   if (!ask.open) return;
   ask.ac?.abort();
-  ask.recog?.abort();
+  if (isListening('ask')) stopListening();
   speech.cancel();
   ask.open = false;
   $('b-ask').hidden = true;
@@ -623,7 +637,7 @@ function renderAsk() {
   if (!ask.turns.length) {
     const li = document.createElement('li');
     li.className = 'ask-empty';
-    li.textContent = Recognition ? '哪裡不懂？打字或按麥克風用說的，問 Claude。' : '哪裡不懂？打字問 Claude，也可以用鍵盤上的麥克風說。';
+    li.textContent = canListen ? '哪裡不懂？打字或按麥克風用說的，問 Claude。' : '哪裡不懂？打字問 Claude，也可以用鍵盤上的麥克風說。';
     list.replaceChildren(li);
     return;
   }
@@ -649,12 +663,14 @@ function renderAskForm() {
   $('ask-send').setAttribute('aria-label', busy ? '停止' : '送出');
   $('ask-send').querySelector('use').setAttribute('href', busy ? '#i-stop' : '#i-send');
   $('ask-mic').disabled = busy;
-  $('ask-mic').setAttribute('aria-pressed', String(Boolean(ask.recog)));
+  $('ask-mic').setAttribute('aria-pressed', String(isListening('ask')));
 }
 
 async function sendAsk(text) {
   const question = text.trim();
   if (!question || ask.ac || !current?.lesson || !current.source) return;
+  // 收音中按送出：先停掉，辨識結束時才不會再送一次。
+  if (isListening('ask')) stopListening();
   if (!session.ok) { closeAsk(); requireLogin(); return; }
   const { source, lesson } = current;
   const history = ask.turns.filter(t => t.status === 'done').map(t => ({ q: t.q, a: t.a }));
@@ -698,44 +714,15 @@ async function sendAsk(text) {
   }
 }
 
-// 語音輸入：說完自動送出；辨識到的字先填進輸入欄，看得到聽成什麼
-function listen() {
-  if (!Recognition || ask.ac) return;
-  if (ask.recog) { ask.recog.stop(); return; }
-  speech.cancel();
-  const r = new Recognition();
-  r.lang = 'zh-TW';
-  r.interimResults = true;
-  r.continuous = false;
-  let heard = '';
-  r.onresult = e => {
-    let interim = '';
-    heard = '';
-    for (const result of e.results) {
-      if (result.isFinal) heard += result[0].transcript;
-      else interim += result[0].transcript;
-    }
-    $('ask-input').value = heard + interim;
-  };
-  r.onerror = e => {
-    askHint(e.error === 'not-allowed' || e.error === 'service-not-allowed' ? '麥克風沒有開放。請在瀏覽器設定允許使用麥克風，或改用打字。'
-      : e.error === 'no-speech' ? '沒有聽到聲音，再按一次麥克風試試。' : e.error === 'aborted' ? '' : '語音辨識失敗，請再試一次或改用打字。');
-  };
-  r.onend = () => {
-    if (ask.recog === r) ask.recog = null;
-    renderAskForm();
-    if ($('ask-hint').textContent === '請說出你的問題…') askHint('');
-    if (heard.trim() && ask.open) sendAsk($('ask-input').value);
-  };
-  ask.recog = r;
-  try { r.start(); askHint('請說出你的問題…'); }
-  catch { ask.recog = null; askHint('語音辨識無法啟動，請改用打字。'); }
-  renderAskForm();
+// 語音輸入：說完自動送出；辨識到的字先填進輸入欄，看得到聽成什麼。收音細節（iPhone 修正）在 listen.js，再按一次麥克風就是說完了。
+function listenAsk() {
+  if (ask.ac) return;
+  listen({ owner: 'ask', field: $('ask-input'), live: () => ask.open, send: sendAsk, onStatus: askHint, onChange: renderAskForm });
 }
 
 $('t-ask').addEventListener('click', openAsk);
 $('b-ask-close').addEventListener('click', closeAsk);
-$('ask-mic').addEventListener('click', listen);
+$('ask-mic').addEventListener('click', listenAsk);
 $('b-ask-form').addEventListener('submit', e => {
   e.preventDefault();
   if (ask.ac) ask.ac.abort();
@@ -801,18 +788,31 @@ async function finishLogin(fresh) {
 }
 
 // 網址帶來或貼上的金鑰（fresh）解開後才記住；裝置記住的金鑰被撤銷時會清掉。
+// 連不到網站（code: 'offline'）時記下這把金鑰，網路恢復或回到畫面時自動再開一次；
+// 用同一把而不是 LinkKey.current()：第一次點連結就離線時，金鑰已從網址拿掉、也還沒記住。
+let retryKey = null;
 async function openWithKey(key, fresh) {
   if (authBusy) return;
   setAuthBusy(true);
   try {
     const { saved } = await unlockWithKey(key, { fresh });
+    retryKey = null;
     await finishLogin(fresh);
     if (!saved) studyUI.notice('這個瀏覽器無法記住登入，下次仍需用專屬連結開啟。');
   } catch (error) {
+    retryKey = error.code === 'offline' ? { key, fresh } : null;
     requireLogin(error.message);
   } finally { setAuthBusy(false); }
 }
 
+function retryOpen() {
+  if (!retryKey || session.ok || document.visibilityState === 'hidden') return;
+  const { key, fresh } = retryKey;
+  openWithKey(key, fresh).then(() => { if (session.ok) OpenGuide.afterLogin({ fresh }); });
+}
+addEventListener('online', retryOpen);
+addEventListener('pageshow', retryOpen);
+document.addEventListener('visibilitychange', retryOpen);
 
 
 /* ---------- 題庫與學習工具 ---------- */
@@ -847,7 +847,7 @@ const entryBridge = {
     setStatus(''); player.pause(); if (interrupted) player.finish();
   },
 };
-const learningEntry = initLearningEntry({
+initLearningEntry({
   ...entryBridge,
   teach: text => startSolve({ text, note: '語音／文字', kind: 'auto' }),
   restore: record => studyUI.restore(record),

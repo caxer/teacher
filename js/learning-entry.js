@@ -5,6 +5,7 @@ import { library } from './library.js';
 import { normalizeLesson } from './lesson.js';
 import { quizCount, quizReview } from './quiz.js';
 import { renderRich } from './rich.js';
+import { canListen, listen as listenTo, isListening, stopListening } from './listen.js';
 
 export function initLearningEntry(bridge) {
   const host = document.createElement('div');
@@ -34,9 +35,8 @@ export function initLearningEntry(bridge) {
   </dialog>`;
   document.body.append(host);
   const $ = id => document.getElementById(id);
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   const requests = new Map();
-  let recognition = null, modeTouched = false, session = null;
+  let modeTouched = false, session = null;
   const busy = id => requests.has(id);
   $('entry-count').replaceChildren(...Array.from({ length: 10 }, (_, i) => new Option(`${i + 1} 題`, i + 1)));
   $('entry-count').value = '5';
@@ -55,101 +55,23 @@ export function initLearningEntry(bridge) {
   $('entry-mode').onchange = () => { modeTouched = true; modeUI(); };
   $('entry-text').oninput = suggestMode;
 
-  function micUI(button, active) {
+  function micUI(button) {
+    const active = isListening(button);
     $(button).setAttribute('aria-pressed', String(active));
     if (button === 'entry-mic') $(button).querySelector('span').textContent = active ? '停止收音' : '開始說話';
     else $(button).textContent = active ? '停止收音' : '語音作答';
   }
-  // 每次收音都完整釋放原生辨識器；iPhone 在朗讀／下一次辨識交替時不能留下舊音訊工作階段。
-  let lastRelease = -Infinity;
-  function dispose(mine) {
-    clearTimeout(mine.timer);
-    lastRelease = performance.now();
-    const r = mine.r;
-    r.onresult = r.onerror = r.onend = r.onspeechend = null;
-    try { r.abort(); } catch { /* 原生辨識已結束 */ }
-  }
-  function stopListening() {
-    if (!recognition) return;
-    const mine = recognition;
-    recognition = null;
-    dispose(mine);
-    $(mine.target).readOnly = false; micUI(mine.button, false);
-  }
+  // 收音細節（iPhone 修正）在 listen.js；這裡只決定填哪個欄位、用哪個語言、什麼時候失效。辨識完留在欄位等確認後送出。
   function listen({ target, button, status, dialog }) {
-    if (!Recognition) { $(status).textContent = '這個瀏覽器不支援語音辨識，可以直接打字，或使用鍵盤的麥克風。'; return; }
-    if (recognition?.button === button) { recognition.stop(); return; }
-    stopListening();
-    const base = $(target).value.trim(), owner = target === 'quiz-answer' ? session : null, index = owner?.index;
-    const current = mine => recognition === mine && $(dialog).open && !$(target).disabled &&
-      (target !== 'quiz-answer' || (session === owner && session?.index === index));
-    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const waitForAudio = ios && (speech.busy || performance.now() - lastRelease < 350);
-    speech.cancel();
-    let heard = '', retried = false;
-    function start() {
-      const r = new Recognition();
-      const mine = { r, target, button, timer: null, stopping: false };
-      r.lang = $(target === 'quiz-answer' ? 'quiz-language' : 'entry-language').value;
-      r.interimResults = true; r.continuous = ios;
-      mine.stop = () => {
-        if (!current(mine) || mine.stopping) return;
-        mine.stopping = true;
-        $(status).textContent = '正在完成辨識…';
-        try { r.stop(); } catch { stopListening(); $(status).textContent = '收音已停止，請確認答案或重試。'; }
-      };
-      r.onspeechend = () => mine.stop();
-      r.onresult = e => {
-        if (!current(mine)) return;
-        // Safari 的結果列表可能不可迭代；移除空的暫時結果也不能抹掉已辨識的答案。
-        const text = Array.from(e.results || [], result => result?.[0]?.transcript || result?.item?.(0)?.transcript || '').join('').trim();
-        if (!text) return;
-        heard = text; armWatchdog();
-        $(target).value = [base, heard].filter(Boolean).join(' ').slice(0, Number($(target).maxLength));
-        $(target).dispatchEvent(new Event('input', { bubbles: true }));
-        $(status).textContent = '已辨識文字，請確認後送出。';
-      };
-      r.onerror = e => {
-        if (!current(mine)) return;
-        $(status).textContent = ['not-allowed', 'service-not-allowed'].includes(e.error) ? '麥克風未開放，請允許瀏覽器使用麥克風，或改用打字。'
-          : e.error === 'no-speech' ? '沒有聽到聲音，可以再試一次或打字。' : e.error === 'aborted' ? '已停止收音。' : '語音辨識失敗，請重試或改用打字。';
-        stopListening();
-      };
-      r.onend = () => {
-        if (!current(mine)) return;
-        stopListening();
-        $(status).textContent = heard.trim() ? '辨識完成，請確認文字後再送出。' : '沒有辨識到文字，請確認作答語言後重試，或使用鍵盤麥克風。';
-      };
-      recognition = mine;
-      $(target).readOnly = true; micUI(button, true);
-      function armWatchdog() {
-        clearTimeout(mine.timer);
-        mine.timer = setTimeout(() => {
-          if (!current(mine)) return;
-          if (ios && !heard && !retried && !mine.stopping) {
-            retried = true; stopListening(); start();
-            $(status).textContent = '辨識沒有回應，已重新收音，請再說一次。';
-          } else {
-            stopListening();
-            $(status).textContent = heard ? '已保留辨識文字，可確認後送出。' : '沒有收到辨識文字，請確認作答語言後重試，或使用鍵盤麥克風。';
-          }
-        }, 15000);
-      }
-      const begin = () => {
-        if (!current(mine)) return;
-        try {
-          r.start(); $(status).textContent = '正在聽，請說話…';
-          // Safari 可能保持收音卻完全不回事件。僅重啟一次，不讓答案欄永久鎖住。
-          armWatchdog();
-        } catch { stopListening(); $(status).textContent = '語音辨識無法啟動，請重試或使用鍵盤麥克風。'; }
-      };
-      if (waitForAudio || retried) { $(status).textContent = '正在切換到麥克風…'; mine.timer = setTimeout(begin, 350); }
-      else begin();
-    }
-    start();
+    const owner = target === 'quiz-answer' ? session : null, index = owner?.index;
+    listenTo({
+      owner: button, field: $(target), lang: $(target === 'quiz-answer' ? 'quiz-language' : 'entry-language').value,
+      live: () => $(dialog).open && !$(target).disabled && (target !== 'quiz-answer' || (session === owner && session?.index === index)),
+      onStatus: text => { $(status).textContent = text; }, onChange: () => micUI(button),
+    });
   }
   for (const [button, target, status, dialog] of [['entry-mic', 'entry-text', 'entry-status', 'learning-entry'], ['quiz-mic', 'quiz-answer', 'quiz-status', 'scope-quiz']]) {
-    $(button).disabled = !Recognition;
+    $(button).disabled = !canListen;
     $(button).onclick = () => listen({ target, button, status, dialog });
   }
   $('quiz-language').addEventListener('change', stopListening);
@@ -184,10 +106,10 @@ export function initLearningEntry(bridge) {
   function openEntry({ autoListen = true } = {}) {
     if (!bridge.ready()) return;
     bridge.pause(); speech.cancel(); modeTouched = false;
-    $('entry-status').textContent = Recognition ? '確認內容後，選擇老師講解或範圍測驗。' : '這個瀏覽器不支援語音辨識，可以打字或使用鍵盤的麥克風。';
+    $('entry-status').textContent = canListen ? '確認內容後，選擇老師講解或範圍測驗。' : '這個瀏覽器不支援語音辨識，可以打字或使用鍵盤的麥克風。';
     $('entry-resume').hidden = !session;
     modeUI(); $('learning-entry').showModal();
-    if (autoListen && Recognition) listen({ target: 'entry-text', button: 'entry-mic', status: 'entry-status', dialog: 'learning-entry' });
+    if (autoListen && canListen) listen({ target: 'entry-text', button: 'entry-mic', status: 'entry-status', dialog: 'learning-entry' });
   }
   $('voice-entry').onclick = () => openEntry();
   for (const button of host.querySelectorAll('[data-entry]')) button.onclick = () => {
@@ -233,7 +155,7 @@ export function initLearningEntry(bridge) {
     $('quiz-hint').hidden = true; $('quiz-explanation').hidden = !attempt;
     $('quiz-answer').value = attempt?.answer || ''; $('quiz-answer').disabled = Boolean(attempt);
     $('quiz-language').value = /[a-zA-Z]/.test(q.answer) && !/[\u3400-\u9fff]/.test(q.answer) ? 'en-US' : 'zh-TW';
-    $('quiz-check').disabled = Boolean(attempt); $('quiz-mic').disabled = !Recognition || Boolean(attempt);
+    $('quiz-check').disabled = Boolean(attempt); $('quiz-mic').disabled = !canListen || Boolean(attempt);
     $('quiz-read').disabled = !speech.ok;
     $('quiz-next').hidden = !attempt; $('quiz-next').disabled = false;
     $('quiz-next').textContent = s.index === s.quiz.questions.length - 1 ? '看測驗結果' : '下一題';
@@ -249,7 +171,7 @@ export function initLearningEntry(bridge) {
     $('quiz-check').disabled = $('quiz-mic').disabled = true;
     const result = await request('check', { problem: q.question, expected: q.answer, explanation: q.explanation, studentAnswer: answer }, 'quiz-feedback');
     if (session !== s) return;
-    if (!result) { $('quiz-check').disabled = false; $('quiz-mic').disabled = !Recognition; return; }
+    if (!result) { $('quiz-check').disabled = false; $('quiz-mic').disabled = !canListen; return; }
     s.attempts[s.index] = { answer, ...result.value };
     renderQuestion();
   };
@@ -310,5 +232,4 @@ export function initLearningEntry(bridge) {
     else if (session?.quiz) renderQuestion();
     else if (session) startQuiz(session.scope, session.count);
   };
-  return { get listening() { return Boolean(recognition); }, open: openEntry };
 }
