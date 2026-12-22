@@ -14,10 +14,15 @@ export function normalizeSettings(value = {}) {
   return { model: MODELS.some(m => m.id === value?.model) ? value.model : 'haiku',
     effort: EFFORTS.includes(value?.effort) ? value.effort : 'medium', ...normalizeProfile(value), voice: normalizeVoice(value?.voice) };
 }
-let settings = normalizeSettings();
+// 上次讀到的管理員設定（沒有祕密）：下次開啟先用這份，雲端的讀到再換，不必等 GitHub 才能開始用。
+const SAVED = 'scan-solver.settings';
+const saved = (() => { try { return JSON.parse(localStorage.getItem(SAVED)); } catch { return null; } })();
+let settings = normalizeSettings(saved);
+export let settingsKnown = Boolean(saved); // 這台裝置讀過管理員設定
 export const currentSettings = () => ({ ...settings, voice: { ...settings.voice } });
 export function applySettings(value) {
-  settings = normalizeSettings(value);
+  settings = normalizeSettings(value); settingsKnown = true;
+  try { localStorage.setItem(SAVED, JSON.stringify(settings)); } catch { /* 沒有儲存空間 */ }
   globalThis.dispatchEvent?.(new Event('scan-solver-settings'));
   return currentSettings();
 }

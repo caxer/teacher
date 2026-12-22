@@ -9,7 +9,7 @@ import { preparePhoto } from './photo.js';
 import { createPhotoEditor } from './photo-editor.js';
 import { library } from './library.js';
 import { studyProfile, initStudyUI } from './study-ui.js';
-import { currentSettings, refreshSettings } from './settings.js';
+import { currentSettings, refreshSettings, settingsKnown } from './settings.js';
 import { CONTENT_KINDS, contentKind } from './learning.js';
 import { initLearningEntry } from './learning-entry.js';
 import { canListen, listen, isListening, stopListening } from './listen.js';
@@ -18,6 +18,11 @@ import { initLoginScreen } from './login-screen.js';
 import './open-guide.js';
 
 initSiteUpdate({ beforeRefresh: flushLogWrites });
+
+// 網頁字型的樣式表有 170KB，寫在 head 會讓整頁空白等它。先當成列印用的載入，好了才套用：
+// iPhone 連程式後加的樣式表也會等，只有不適用螢幕的不等。
+document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', media: 'print', onload() { this.onload = null; this.media = 'all'; },
+  href: 'https://fonts.googleapis.com/css2?family=LXGW+WenKai+TC:wght@400;700&family=Noto+Sans+TC:wght@400;500;700&display=swap' }));
 
 const $ = id => document.getElementById(id);
 const loginScreen = initLoginScreen($('login'), { onKey: key => openWithKey(key, true) });
@@ -38,6 +43,7 @@ let answerOnly = false;
 let hiddenLesson = false;
 // 追問：lesson 是哪一份講解的對話；turns 是 [{ q, a, status, error }]
 const ask = { open: false, lesson: null, turns: [], ac: null };
+let fold = null; // 手機上的題目：null 整題都在、true 只留 2 行、false 點開看整題
 player.voice = prefs.voice ?? currentSettings().voice.enabled;
 speech.configure(currentSettings().voice);
 addEventListener('scan-solver-settings', () => {
@@ -49,13 +55,16 @@ addEventListener('scan-solver-settings', () => {
 
 /* ---------- 黑板標頭與訊息 ---------- */
 
+// photo：{ blob, thumb }，黑板上放縮圖，點一下看原本的照片
+let headPhoto = null;
 function showHead({ title = '', subject = '', tag = '', problem = '', photo = null }) {
   $('b-title').textContent = title || '隨身小老師';
   $('b-subject').textContent = subject;
   $('b-tag').textContent = tag;
   renderRich($('b-problem'), problem);
-  $('b-photo').hidden = !photo;
-  if (photo) $('b-photo-img').src = photo;
+  headPhoto = photo?.thumb ? photo : null;
+  $('b-photo').hidden = !headPhoto;
+  if (headPhoto) $('b-photo-img').src = headPhoto.thumb;
 }
 
 // retry：講到一半失敗時，停止鍵換成「重新講解」，訊息留著不自動消失
@@ -143,7 +152,9 @@ function renderFloatingControls() {
   $('open-tools').hidden = !current?.lesson || pickFor !== null;
   $('open-tools').disabled = Boolean(job);
   $('app').dataset.controls = String(pickFor === null && !ask.open && Boolean(current || speech.issue || speech.testing));
+  $('app').dataset.lesson = String(Boolean(current));
 }
+$('b-problem').addEventListener('click', () => { if (fold !== null) { fold = !fold; scheduleFit(); } });
 
 /* ---------- 播放控制 ---------- */
 
@@ -186,6 +197,7 @@ function renderTray(d) {
     b.setAttribute('aria-current', i === d.viewing ? 'step' : 'false');
   });
   $('t-count').textContent = d.total ? `${Math.max(0, d.viewing) + 1} / ${d.total}${d.complete ? '' : '…'}` : '';
+  if (d.viewing < 1) fold = null;
   renderQuestionReturn();
 }
 
@@ -276,8 +288,11 @@ async function showLesson(lesson, { tag = '', autoplay = true } = {}) {
 
 const notReady = () => requireLogin();
 
-// API key 失效或還沒登入：顯示專屬連結登入卡
+// API key 失效或還沒登入：顯示專屬連結登入卡。「複習」等視窗不在 #app 裡，不收掉會蓋住登入卡、還能操作。
 function requireLogin(message = '') {
+  if (authBusy) { studyUI.notice('正在開啟…'); return; } // 金鑰還在解：解不開才換登入卡
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  player.pause();
   session = { ok: false, login: true };
   renderSession();
   loginScreen.show(message);
@@ -298,7 +313,7 @@ async function startSolve(source) {
   current = { lesson: null, source };
   hideError();
   hideOverlays();
-  showHead({ title: `${me.name} 正在看學習內容`, tag: source.note, photo: source.thumb });
+  showHead({ title: `${me.name} 正在看學習內容`, tag: source.note, photo: source });
   await player.load({ title: '', figure: null, steps: [] }, { complete: false });
   if (job !== me) return;
   if (!answerOnly && !hints) player.play();
@@ -324,19 +339,23 @@ async function startSolve(source) {
       const s = normalizeStep(r.steps[used++]);
       if (s) player.addStep(s);
     }
-    if (answerOnly) { setStatus('正在取得完整教學內容…', true); return; }
-    if (!player.total) setStatus(h.problem ? `${me.name} 正在整理教學重點` : looking(), true);
+    if (!player.total) showWait();
+    else if (answerOnly) setStatus('正在取得完整教學內容…', true);
     else setStatus(`${me.name} 還在寫第 ${player.total + 1} 步`);
   };
-  const onStage = stage => {
-    if (job === me && !player.total && stage === 'thinking') setStatus(shown.problem ? `${me.name} 正在整理教學重點` : looking(), true);
+  // 還沒有步驟可看時顯示等了幾秒：Opus 會想好幾分鐘，沒動靜像當掉
+  const showWait = () => {
+    if (job !== me || player.total) return;
+    const doing = answerOnly ? '正在取得完整教學內容' : shown.problem ? `${me.name} 正在整理教學重點` : looking();
+    setStatus(`${doing}…${Math.round((Date.now() - started) / 1000)} 秒`, true);
   };
   // 使用紀錄：結束（完成、失敗、停止）時寫一筆，不收集位置。金鑰先取好：API key 失效時會被清掉，這筆仍要寫得進去。
   const started = Date.now(), keys = currentSecrets();
+  const clock = setInterval(showWait, 1000);
   let streamed = '', outcome = { status: 'cancelled' };
   try {
     const note = [source.note, source.which, source.correction && `學生修正／補充（以此為準）：${source.correction}`].filter(Boolean).join('\n');
-    const res = await solve({ image: source.blob, text: source.text, note, kind: source.kind, model: me.model, profile, signal: ac.signal, onText: t => { streamed = t; onText(t); }, onStage });
+    const res = await solve({ image: source.blob, text: source.text, note, kind: source.kind, model: me.model, profile, signal: ac.signal, onText: t => { streamed = t; onText(t); } });
     outcome = { status: 'done', usedModel: res.model, truncated: res.truncated, usage: res.usage, profile };
     if (job !== me) return;
     onText(res.text);
@@ -348,7 +367,7 @@ async function startSolve(source) {
       await player.pause();
       player.finish();
       setStatus('');
-      showHead({ title: source.text ? '需要補充學習內容' : '看不清楚內容', photo: source.thumb });
+      showHead({ title: source.text ? '需要補充學習內容' : '看不清楚內容', photo: source });
       showError(source.text ? '需要補充學習內容' : '看不清楚內容', lesson.error, { retry: true });
       return;
     }
@@ -367,14 +386,14 @@ async function startSolve(source) {
     if (job !== me) return;
     if (hints && lesson.kind === 'problem') {
       hiddenLesson = true; player.finish(); setStatus('');
-      showHead({ title: lesson.title, subject: lesson.subject, tag: source.note, problem: lesson.problem, photo: source.thumb });
+      showHead({ title: lesson.title, subject: lesson.subject, tag: source.note, problem: lesson.problem, photo: source });
       studyUI.showHints(owner);
       return;
     }
     for (let k = player.total; k < lesson.steps.length; k++) player.addStep(lesson.steps[k]);
     Object.assign(player.lesson, { ...lesson, figure: player.lesson.figure ?? lesson.figure, steps: player.steps });
     current.lesson = lesson;
-    showHead({ title: lesson.title, subject: lesson.subject, tag: source.note, problem: lesson.problem, photo: source.thumb });
+    showHead({ title: lesson.title, subject: lesson.subject, tag: source.note, problem: lesson.problem, photo: source });
     player.finish();
     if (hints && !answerOnly) player.play();
     setStatus(res.truncated ? `${me.name} 寫太長被截斷了，最後幾步可能不完整。` : '');
@@ -395,12 +414,13 @@ async function startSolve(source) {
       await player.pause();
       if (e.code === 'refused') {
         await player.load({ title: '', figure: null, steps: [] });
-        showHead({ title: '講解失敗', tag: source.note, photo: source.thumb });
+        showHead({ title: '講解失敗', tag: source.note, photo: source });
       }
       player.finish();
       showError('講解失敗', e.message, { retry: e.code !== 'login' });
     }
   } finally {
+    clearInterval(clock);
     if (job === me) job = null;
     logEvent(keys, { kind: 'solve', eventId: me.eventId, photoId: source.photoId, note: source.note || '', model: modelInfo(me.model).label, effort: EFFORT,
       ...outcome, problem: source.text || '', correction: source.correction || '', text: streamed, ms: Date.now() - started });
@@ -552,13 +572,13 @@ function renderPick() {
   if (p.failed) {
     const id = pickFor;
     hidePick();
-    showHead({ title: '沒連上老師', photo: p.thumb });
+    showHead({ title: '沒連上老師', photo: p });
     showError('辨識沒有完成', p.error, { retry: () => { photos.delete(id); listAndPick(p.blob, p.thumb); } });
     return;
   }
   if (!p.problems.length) {
     hidePick();
-    showHead({ title: '需要更清楚的照片', photo: p.thumb });
+    showHead({ title: '需要更清楚的照片', photo: p });
     showError('無法辨識學習內容', p.error);
     return;
   }
@@ -747,11 +767,10 @@ for (const button of document.querySelectorAll('[data-ask]')) button.addEventLis
 /* ---------- 照片放大、鍵盤 ---------- */
 
 $('b-photo').addEventListener('click', () => {
-  $('photo-view-img').src = $('b-photo-img').src;
-  $('photo-view').hidden = false;
-  $('photo-close').focus();
+  $('photo-view-img').src = headPhoto.blob ? URL.createObjectURL(headPhoto.blob) : headPhoto.thumb;
+  $('photo-view').showModal();
 });
-$('photo-close').addEventListener('click', () => { $('photo-view').hidden = true; });
+$('photo-view').addEventListener('close', () => URL.revokeObjectURL($('photo-view-img').src));
 
 document.addEventListener('keydown', e => {
   if (e.altKey || e.ctrlKey || e.metaKey || e.target.closest?.('input, select, textarea') || document.querySelector('dialog[open]')) return;
@@ -759,7 +778,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') { preparePlayback(); player.prev(); }
   else if (e.key === 'ArrowRight') { preparePlayback(); player.next(); }
   else if (e.key === 'p' || e.key === 'P' || e.key === 'k') { preparePlayback(); player.toggle(); }
-  else if (e.key === 'Escape') { $('photo-view').hidden = true; closeAsk({ keep: true }); }
+  else if (e.key === 'Escape') closeAsk({ keep: true });
 });
 document.addEventListener('click', () => { if (player.voice && !document.querySelector('dialog[open]')) speech.unlock(); });
 
@@ -788,7 +807,8 @@ function setAuthBusy(busy) {
 
 // 只有新開專屬連結（這台裝置第一次登入）才記一筆登入紀錄。
 async function finishLogin(fresh) {
-  await refreshSettings({ local: isLocalSession(), secrets: currentSecrets() });
+  const settings = refreshSettings({ local: isLocalSession(), secrets: currentSecrets() });
+  if (!settingsKnown) await settings; // 這台裝置還沒讀過設定才等；之後先用上次的，讀到再換
   session = { ok: true, login: false };
   void resumeLogEvents();
   if (fresh) logEvent(currentSecrets(), { kind: 'login' });
@@ -811,6 +831,7 @@ async function openWithKey(key, fresh) {
     if (!saved) studyUI.notice('這個瀏覽器無法記住登入，下次仍需用專屬連結開啟。');
   } catch (error) {
     retryKey = error.code === 'offline' ? { key, fresh } : null;
+    authBusy = false;
     requireLogin(error.message);
   } finally { setAuthBusy(false); }
 }
@@ -840,7 +861,7 @@ const studyUI = initStudyUI({
         problems: record.source.problems || [{ label: record.source.note || '這份內容', preview: record.lesson.problem, kind: current.lesson.kind }] });
     }
     resetAsk(current.lesson, record.turns);
-    showHead({ title: current.lesson.title, subject: current.lesson.subject, problem: current.lesson.problem, photo: current.source?.thumb });
+    showHead({ title: current.lesson.title, subject: current.lesson.subject, problem: current.lesson.problem, photo: current.source });
     player.emit(); showAnswer('播放講解');
   },
   async reveal(owner) {
@@ -877,20 +898,26 @@ async function init() {
   await initializeLocalSession();
   if ($('open-admin')) $('open-admin').hidden = !isLocalSession();
   await resumeLogEvents();
-  await refreshSettings({ local: isLocalSession(), secrets: currentSecrets() });
   // 本機未設定 API key 時仍可開管理頁；要用 AI 時才顯示設定提示。
-  session = loggedIn() ? { ok: true, login: false } : { ok: false, login: !isLocalSession() };
-  renderSession();
-  if (!isLocalSession()) {
+  showHead({ title: '隨身小老師', problem: isLocalSession() && !loggedIn() ? '本機未設定，請在電腦執行 npm run setup。' : '拍照、相簿或語音開始學習；也可以說「考我國中常用單字」。' });
+  if (isLocalSession()) {
+    await refreshSettings({ local: true });
+    session = { ok: loggedIn(), login: false };
+    renderSession();
+  } else {
     // LINE 等內建瀏覽器帶著連結開啟：先請使用者改用瀏覽器，選「先在這裡使用」才讀金鑰。
     await OpenGuide.gate();
     let found = null;
     try { found = await LinkKey.current(); }
     catch (error) { requireLogin(error.message); }
+    // 這台裝置記得金鑰：先畫主畫面（拍照等按鈕解開才能按），解不開再換登入卡
+    session = { ok: false, login: !found || found.fresh };
+    renderSession();
+    const slow = !session.login && setInterval(() => studyUI.notice('正在開啟…'), 2000);
     if (found) await openWithKey(found.key, found.fresh);
+    if (slow) { clearInterval(slow); studyUI.notice(''); }
     if (session.ok) OpenGuide.afterLogin({ fresh: !!found?.fresh });
   }
-  showHead({ title: '隨身小老師', problem: isLocalSession() && !loggedIn() ? '本機未設定，請在電腦執行 npm run setup。' : '拍照、相簿或語音開始學習；也可以說「考我國中常用單字」。' });
   // 字型和數學式（第一次遇到才載入）好了再量一次字寬
   mathReady.then(() => player.refresh());
   document.fonts?.ready.then(() => player.refresh());
@@ -913,28 +940,48 @@ $('open-admin')?.addEventListener('click', async e => {
   catch { studyUI.notice('紀錄尚未保存，請稍後再開啟管理頁。'); }
 });
 
-addEventListener('focus', () => { if (!job && !ask.ac) refreshSettings({ local: isLocalSession(), secrets: currentSecrets() }); });
+addEventListener('focus', () => { if (session.ok && !job && !ask.ac) refreshSettings({ local: isLocalSession(), secrets: currentSecrets() }); });
 
-// 依可見視窗量測完整內容，縮放圖文而不裁切；完整解答不縮放。
+// 依可見視窗量測完整內容，縮小圖文而不裁切；完整解答不縮小。
 let fitFrame = 0;
 function scheduleFit() {
   if (!fitFrame) fitFrame = requestAnimationFrame(fitPage);
 }
+// 字縮小後一行放得下更多字：照縮小後的寬度重排、把黑板寬度用滿，就不必縮那麼多。
+let fitted = {};
 function fitContent(parent, content) {
-  if (!parent.clientWidth || !parent.clientHeight) return;
-  const css = getComputedStyle(parent);
-  const width = parent.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+  if (!parent.clientWidth || !parent.clientHeight) return 1;
+  const css = getComputedStyle(parent), side = parseFloat(css.paddingRight);
+  const width = parent.clientWidth - parseFloat(css.paddingLeft) - side;
   const height = parent.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom);
-  const scale = Math.min(1, width / Math.max(1, content.scrollWidth), height / Math.max(1, content.scrollHeight));
-  content.style.transform = `translateX(${Math.max(0, (width - content.offsetWidth * scale) / 2)}px) scale(${scale})`;
+  const size = () => [width, height, content.scrollWidth, content.scrollHeight].join();
+  if (fitted.size === size()) return fitted.scale; // 畫圖時每一筆都會觸發，大小沒變就不必重找
+  const fits = scale => {
+    content.style.width = `${width / scale}px`;
+    // 圈起來的線會超出算式一點，可以畫進黑板右邊的留白
+    return content.scrollHeight * scale <= height + 1 && content.scrollWidth * scale <= width + side;
+  };
+  let scale = 1;
+  if (!fits(1)) {
+    scale = 1 / 64; // 越小越放得下：二分法找最大的倍率
+    for (let step = 1 / 2; step >= 1 / 64; step /= 2) if (fits(scale + step)) scale += step;
+    content.style.width = `${width / scale}px`;
+  }
+  content.style.transform = `scale(${scale})`;
+  fitted = { size: size(), scale };
+  return scale;
 }
 function fitPage() {
   fitFrame = 0;
   // 鍵盤叫出來時可見高度變矮，黑板要跟著讓；兩指放大也會變矮，乘回倍率，黑板才不會越放越小。
   const view = window.visualViewport;
   document.documentElement.style.setProperty('--viewport-height', `${Math.round(view ? view.height * view.scale : innerHeight)}px`);
-  if (!answerOnly) fitContent($('board'), $('board-content'));
-  else $('board-content').style.transform = '';
+  if (!answerOnly) {
+    const problem = $('b-problem');
+    const fit = () => { problem.dataset.fold = String(fold); return fitContent($('board'), $('board-content')); };
+    // 第 2 步起整題放不下就只留 2 行。字縮不到一成不收；收了就維持到回第 1 步，題目才不會忽長忽短
+    if (fit() < .9 && fold === null && player.viewing > 0 && problem.offsetHeight) { fold = true; fit(); }
+  }
   const photo = photos.get(pickFor), list = $('b-pick-list');
   if (photo?.problems?.length && !$('b-pick').hidden && list.clientHeight) {
     const height = list.clientHeight - ($('pick-pages').hidden && photo.problems.length > 1 ? 38 : 0);
@@ -952,10 +999,11 @@ const layoutObserver = new MutationObserver(scheduleFit);
 layoutObserver.observe($('app'), { childList: true, subtree: true, characterData: true, attributes: true,
   attributeFilter: ['hidden', 'data-layout', 'data-controls'] });
 const sizeObserver = new ResizeObserver(scheduleFit);
-for (const el of [$('board'), $('board-content'), $('b-pick-list')]) sizeObserver.observe(el);
-addEventListener('resize', scheduleFit);
+for (const el of [$('board'), $('b-pick-list')]) sizeObserver.observe(el);
+// 手機轉橫又轉回來：題目重新看放不放得下
+addEventListener('resize', () => { if (fold) fold = null; scheduleFit(); });
 window.visualViewport?.addEventListener('resize', scheduleFit);
-document.fonts?.ready.then(scheduleFit);
+document.fonts?.addEventListener('loadingdone', scheduleFit); // 網頁字型分片下載：新的字到了，換行可能不同
 scheduleFit();
 
 init();

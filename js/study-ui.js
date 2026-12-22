@@ -48,7 +48,7 @@ export function initStudyUI(bridge) {
     $(status).textContent = 'Claude 正在準備…';
     try {
       const r = await runTask({ task, context, model: bridge.model(), profile: studyProfile(), signal: ac.signal,
-        onLogin: message => { $(dialog).close(); bridge.login(message); },
+        onLogin: bridge.login,
         log: { kind: task, photoId: owner?.source?.photoId, title: owner?.lesson?.title, question: context.studentAnswer, problem: context.problem } });
       if (!r || ac.signal.aborted || !$(dialog).open) return null;
       $(status).textContent = '';

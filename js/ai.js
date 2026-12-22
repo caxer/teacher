@@ -77,34 +77,59 @@ export function blobToBase64(blob) {
 
 const fail = (message, code = '') => Object.assign(new Error(message), { code });
 
-function apiFailure(e) {
+// away：等的時候畫面關掉過或切走過
+function apiFailure(e, away) {
   if (e instanceof Anthropic.APIUserAbortError) return Object.assign(new Error('cancelled'), { name: 'AbortError' });
   if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
     logout();
     return fail(localMode ? '本機 API key 已失效，請重新設定 API key。' : 'API key 已經失效。請管理員更新金鑰並發布後，再重新開啟網站。', 'login');
   }
   if (e instanceof Anthropic.NotFoundError) return fail('這個 API key 不能使用所選的模型，請換一個模型。');
+  // 每月花費上限：使用等級的上限是 429 加這個代碼，自己在 Console 設的是 400、訊息固定這樣開頭（API 文件 rate-limits）
+  const detail = e.error?.error;
+  if (detail?.details?.error_code === 'enforced_spend_limit_reached' || /^You have reached your specified (workspace )?API usage limits/.test(detail?.message)) return fail('Claude 這個月的額度用完了，請管理員調高上限。');
   if (e instanceof Anthropic.RateLimitError) return fail('Claude 的用量暫時滿了，請過一會兒再試。');
-  if (e instanceof Anthropic.BadRequestError) return fail(`Claude 不接受這次的請求：${e.error?.error?.message || e.message}`);
+  if (e instanceof Anthropic.BadRequestError) return fail(`Claude 不接受這次的請求：${detail?.message || e.message}`);
   if (e instanceof Anthropic.APIConnectionError) return fail('連不到 Claude，請確認網路，再試一次。');
   if (e instanceof Anthropic.APIError) {
     if (e.status === 402) return fail('Claude API 帳戶的額度或付款有問題。');
     if (e.status === 529 || e.status >= 500) return fail('Claude 現在很忙，請過一會兒再試。');
     return fail(`Claude 回應錯誤（${e.status ?? '串流中斷'}），請再試一次。`);
   }
+  // 收到一半斷線：SDK 給的是瀏覽器的英文（network error、Load failed）
+  if (e instanceof Anthropic.AnthropicError) return fail(away ? '畫面關掉或切走，連線斷了，請再試一次。' : '和老師的連線斷了，請再試一次。');
   return e;
 }
+
+// 等回覆時不讓螢幕自動關（iPhone 一關就斷線）；可以同時等好幾個。切走時系統會放掉，回到畫面再要一次；不支援或低電量就照常等。
+let waiting = 0, lock = null, hides = 0;
+const keepAwake = () => { if (waiting && !document.hidden) lock ??= navigator.wakeLock?.request('screen').catch(() => null); };
+const letSleep = () => { lock?.then(l => l?.release()); lock = null; };
+document.addEventListener('visibilitychange', () => { if (document.hidden) { hides++; letSleep(); } else keepAwake(); });
+
+// 多久沒動靜就放棄：還沒開始回覆、回覆途中。思考時沒有字，但一直有 ping（SDK 不會告訴我們），所以看的是原始位元組。
+const NO_REPLY = 2 * 60_000, SILENT = 5 * 60_000;
 
 // 串流送出一次請求 → { text, model, stopReason }；onText 每次拿到目前為止的全文
 async function run(info, params, { signal, onText, refused }) {
   if (!secrets?.apiKey) throw fail('請用專屬連結開啟網站。', 'login');
-  const client = new Anthropic({ apiKey: secrets.apiKey, dangerouslyAllowBrowser: true });
+  const before = hides;
+  let timer, gaveUp = false;
+  const giveUpIn = ms => { clearTimeout(timer); timer = setTimeout(() => { gaveUp = true; stream.abort(); }, ms); };
+  const client = new Anthropic({ apiKey: secrets.apiKey, dangerouslyAllowBrowser: true, fetch: async (url, init) => {
+    const res = await fetch(url, init);
+    if (!res.ok) return res;
+    giveUpIn(SILENT);
+    return new Response(res.body.pipeThrough(new TransformStream({ transform(chunk, out) { giveUpIn(SILENT); out.enqueue(chunk); } })), res);
+  } });
   const stream = info.fallback ? client.beta.messages.stream({ ...params, ...FALLBACK }, { signal }) : client.messages.stream(params, { signal });
   let text = '';
   stream.on('text', delta => { text += delta; onText?.(text); });
   let message;
+  waiting++; keepAwake(); giveUpIn(NO_REPLY);
   try { message = await stream.finalMessage(); }
-  catch (e) { throw apiFailure(e); }
+  catch (e) { throw gaveUp ? fail('老師太久沒有回應，請再試一次。') : apiFailure(e, hides !== before); }
+  finally { clearTimeout(timer); if (!--waiting) letSleep(); }
   if (message.stop_reason === 'refusal') throw Object.assign(fail(refused, 'refused'), { usage: message.usage, model: message.model });
   return { text, model: message.model, stopReason: message.stop_reason, usage: message.usage };
 }
@@ -129,7 +154,7 @@ export function buildFollowUp({ image, mime, sourceText = '', lesson, history, q
   });
   return {
     model,
-    max_tokens: 8000,
+    max_tokens: 32000, // 含思考；太少會想完就沒有字可以回答
     output_config: { effort: EFFORT },
     system: [{ type: 'text', text: `${FOLLOW_INSTRUCTIONS}\n${profileText(profile)}\n${Number.isInteger(step) && step >= 0 ? `學生目前看第 ${step + 1} 步。` : ''}`, cache_control: { type: 'ephemeral' } }],
     messages,
@@ -151,10 +176,9 @@ export async function listProblems({ image, model, signal }) {
   return { ...normalizeListing(v), model: r.model, usage: r.usage };
 }
 
-// 解一題 → { text, truncated, model }；onStage 拿到 thinking / writing
-export async function solve({ image, text, note, kind, model, signal, onText, onStage, profile }) {
-  onStage?.('thinking');
-  const r = await ask({ task: 'solve', image, inputText: text, note, kind, model, signal, profile, onText: t => { onStage?.('writing'); onText?.(t); } });
+// 解一題 → { text, truncated, model }
+export async function solve({ image, text, note, kind, model, signal, onText, profile }) {
+  const r = await ask({ task: 'solve', image, inputText: text, note, kind, model, signal, profile, onText });
   return { text: r.text, truncated: r.stopReason === 'max_tokens', model: r.model, usage: r.usage };
 }
 

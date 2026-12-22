@@ -52,7 +52,8 @@ class Notes {
     }
   }
 
-  async write(line, dur, ctl, stepIndex) {
+  // 一步要寫的幾行一開始就占好位置，黑板才不會每多寫一行就縮一次、字跟著換行；輪到那一行才用 write 顯示
+  add(line, stepIndex, shown = true) {
     const div = document.createElement('div');
     div.dataset.step = String(stepIndex);
     if (this.el.dataset.step !== undefined) div.hidden = div.dataset.step !== this.el.dataset.step;
@@ -63,12 +64,15 @@ class Notes {
       div.dataset.id = line.id;
       this.lines.set(line.id, div);
     }
+    if (!shown) div.style.visibility = 'hidden';
     this.el.append(div);
-    const bottom = this.el.scrollHeight - this.el.clientHeight;
-    if (bottom > 0) this.el.scrollTo?.({ top: bottom, behavior: dur > 0 ? 'smooth' : 'auto' });
-    if (!(dur > 0)) return;
-    if (line.table) {
-      const rows = [...div.querySelectorAll('tr')];
+    return div;
+  }
+
+  async write(div, dur, ctl) {
+    div.style.visibility = '';
+    const rows = [...div.querySelectorAll('tr')];
+    if (rows.length) {
       rows.forEach(r => { r.style.opacity = 0; });
       for (const r of rows) await tween(dur / rows.length, ctl, t => { r.style.opacity = t; });
       rows.forEach(r => { r.style.opacity = ''; });
@@ -372,7 +376,7 @@ export class Player extends EventTarget {
       const s = this.steps[i];
       if (s.erase) await this.erase(s.erase, 0);
       for (const a of s.draw) await this.act(a, { instant: true, speed: 1 });
-      for (const l of s.write) await this.notes.write(l, 0, null, i);
+      for (const l of s.write) this.notes.add(l, i);
     }
     await this.figure.fit(0);
     this.index = Math.min(k, this.total);
@@ -389,14 +393,15 @@ export class Player extends EventTarget {
       ? speech.say(step.say, { rate: this.speed * 0.95, lang: step.lang, ctl })
       : wait(readMs(step.say) / this.speed, ctl);
     if (step.erase) await this.erase(step.erase, 500 / speed, ctl);
+    const lines = step.write.map(line => this.notes.add(line, this.current, false));
     for (const group of groups(step.draw)) {
       if (ctl.dead) return;
       await Promise.all(group.map(a => this.act(a, { speed, ctl })));
     }
-    for (const line of step.write) {
+    for (const [i, line] of step.write.entries()) {
       if (ctl.dead) return;
       const n = line.text ? line.text.length : 30;
-      await this.notes.write(line, Math.min(1800, 450 + n * 28) / speed, ctl, this.current);
+      await this.notes.write(lines[i], Math.min(1800, 450 + n * 28) / speed, ctl);
     }
     if (ctl.dead) return;
     await this.figure.fit(600 / speed, ctl);

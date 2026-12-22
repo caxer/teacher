@@ -90,7 +90,7 @@ export function initLearningEntry(bridge) {
     $(status).textContent = task === 'quiz' ? '老師正在依範圍出題…' : '老師正在檢查答案…';
     try {
       const result = await runTask({ task, context, model: bridge.model(), profile: currentSettings(), signal: ac.signal,
-        onLogin: message => { $(id).close(); bridge.login(message); },
+        onLogin: bridge.login,
         log: { kind: task === 'quiz' ? 'practice' : 'check', note: '語音／文字範圍測驗', problem: context.scope || context.problem, question: context.studentAnswer } });
       if (!result || ac.signal.aborted || !$(id).open || requests.get(id) !== ac) return null;
       $(status).textContent = '';
