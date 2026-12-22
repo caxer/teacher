@@ -67,22 +67,27 @@ export function loadMath() {
 
 /* ---------- 切段 ---------- */
 
+// 金額（$350、NT$350、\$350）不是數學式：收尾的 $ 後面不會接數字；數字開頭、沒有指令也沒有等號，
+// 中間卻斷句或收尾前是空白的（「$350，買$x$件」），是金額後面另有數學式。
+const MATH = /\\\$|\$\$([\s\S]+?)\$\$|\$(?!\d[^$\\=]*(?:\s|[\n，。；！？](?!\d)[^$\\=]*)\$)((?:\\[\s\S]|[^$\\])+)\$(?!\d)|\\\(([\s\S]+?)\\\)/g;
+const asText = s => ({ math: false, s: s.replaceAll('\\$', '$') });
+
 // "一份：$24 \div 8 = 3$ 公分" → [{math:false,s:'一份：'},{math:true,s:'24 \div 8 = 3'},{math:false,s:' 公分'}]
 export function splitMath(text) {
   const s = String(text ?? '');
   const parts = [];
-  const re = /\$\$([\s\S]+?)\$\$|\$([^$]+?)\$|\\\(([\s\S]+?)\\\)/g;
-  let last = 0, m;
-  while ((m = re.exec(s))) {
-    if (m.index > last) parts.push({ math: false, s: s.slice(last, m.index) });
+  let last = 0;
+  for (const m of s.matchAll(MATH)) {
+    if (m[0] === '\\$') continue;
+    if (m.index > last) parts.push(asText(s.slice(last, m.index)));
     parts.push({ math: true, s: (m[1] ?? m[2] ?? m[3]).trim() });
-    last = re.lastIndex;
+    last = m.index + m[0].length;
   }
-  if (last < s.length) parts.push({ math: false, s: s.slice(last) });
+  if (last < s.length) parts.push(asText(s.slice(last)));
   // 忘了加 $ 的 LaTeX：沒有中文的那幾段裡有 \指令，就當成數學式
   if (!parts.some(p => p.math) && /\\[a-zA-Z]+/.test(s)) {
     return s.split(/([⺀-鿿豈-﫿＀-￯　-〿]+)/).filter(Boolean)
-      .map(seg => ({ math: !CJK.test(seg) && /\\[a-zA-Z]+|[\^_]/.test(seg), s: seg }));
+      .map(seg => !CJK.test(seg) && /\\[a-zA-Z]+|[\^_]/.test(seg) ? { math: true, s: seg } : asText(seg));
   }
   return parts.filter(p => p.s !== '');
 }
@@ -102,7 +107,7 @@ export function texToText(tex) {
     alpha: 'α', beta: 'β', theta: 'θ', quad: ' ', qquad: '  ',
   };
   return s.replace(/\^\{?\\circ\}?/g, '°').replace(/\^\{?2\}?/g, '²').replace(/\^\{?3\}?/g, '³')
-    .replace(/\\left|\\right/g, '').replace(/\\[,;:! ]/g, ' ')
+    .replace(/\\left|\\right/g, '').replace(/\\[,;:! ]/g, ' ').replaceAll('\\$', '$')
     .replace(/\\([a-zA-Z]+)/g, (_, c) => SYM[c] ?? c)
     .replace(/[{}]/g, '');
 }

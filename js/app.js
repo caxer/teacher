@@ -13,7 +13,6 @@ import { currentSettings, refreshSettings } from './settings.js';
 import { CONTENT_KINDS, contentKind } from './learning.js';
 import { initLearningEntry } from './learning-entry.js';
 import { canListen, listen, isListening, stopListening } from './listen.js';
-import { initWorksheet } from './worksheet-ui.js';
 import { initSiteUpdate } from './site-update.js';
 import { initLoginScreen } from './login-screen.js';
 import './open-guide.js';
@@ -284,7 +283,7 @@ function requireLogin(message = '') {
   loginScreen.show(message);
 }
 
-// source：{ blob, thumb, note, photoId }
+// source：{ blob, thumb, note, which, kind, problems, photoId }；which 是同題號時用來分辨的題目開頭，problems 是這張照片的清單（一起存進「複習」，重播後還能選別題）
 async function startSolve(source) {
   if (!session.ok) { notReady(); return; }
   listJob?.abort(); listJob = null; hidePick();
@@ -336,7 +335,7 @@ async function startSolve(source) {
   const started = Date.now(), keys = currentSecrets();
   let streamed = '', outcome = { status: 'cancelled' };
   try {
-    const note = [source.note, source.correction && `學生修正／補充（以此為準）：${source.correction}`].filter(Boolean).join('\n');
+    const note = [source.note, source.which, source.correction && `學生修正／補充（以此為準）：${source.correction}`].filter(Boolean).join('\n');
     const res = await solve({ image: source.blob, text: source.text, note, kind: source.kind, model: me.model, profile, signal: ac.signal, onText: t => { streamed = t; onText(t); }, onStage });
     outcome = { status: 'done', usedModel: res.model, truncated: res.truncated, usage: res.usage, profile };
     if (job !== me) return;
@@ -483,15 +482,18 @@ async function listAndPick(blob, thumb) {
       usedModel: p.model || '', usage: p.usage, problems: p.problems || [], error: p.error, ms: Date.now() - started });
   }
   if (pickFor !== id) return;
-  if (p.problems.length === 1) choose(id, p.problems[0].label);
+  if (p.problems.length === 1) choose(id, p.problems[0]);
   else renderPick();
 }
 
-function choose(id, note) {
+function choose(id, item) {
   const p = photos.get(id);
   if (!p) return;
   hidePick();
-  startSolve({ blob: p.blob, thumb: p.thumb, note, kind: p.problems.find(q => q.label === note)?.kind, photoId: id });
+  // 每一大題都從 1 編號時，一頁會有兩個「第 1 題」：題號分不出來才附上題目開頭
+  const twin = p.problems.some(q => q !== item && q.label === item.label);
+  startSolve({ blob: p.blob, thumb: p.thumb, note: item.label, which: twin && item.preview ? `這一題的開頭是「${item.preview}」` : '',
+    kind: item.kind, problems: p.problems, photoId: id });
 }
 
 function showPick(id) {
@@ -576,7 +578,7 @@ function renderPick() {
     const pre = document.createElement('span');
     pre.textContent = `${CONTENT_KINDS[contentKind(q.kind)]} · ${q.preview}`;
     b.append(label, pre);
-    b.addEventListener('click', () => choose(pickFor, q.label));
+    b.addEventListener('click', () => choose(pickFor, q));
     li.append(b);
     return li;
   }));
@@ -594,12 +596,14 @@ $('t-questions').addEventListener('click', returnToQuestions);
 
 $('ask-mic').hidden = !canListen;
 const askHint = text => { $('ask-hint').textContent = text; };
+const resetAsk = (lesson, turns = []) => { ask.lesson = lesson; ask.turns = turns; $('ask-input').value = ''; };
 
 function openAsk() {
   if (!current?.lesson || !current.source) return;
-  if (ask.lesson !== current.lesson) { ask.lesson = current.lesson; ask.turns = []; }
+  if (ask.lesson !== current.lesson) resetAsk(current.lesson);
   player.pause();
   speech.cancel();
+  setAnswerOnly(false); // 「重點」是可以捲動的長頁，不先收起來，輸入欄會落在畫面外
   ask.open = true;
   $('b-ask-title').textContent = `追問：${current.lesson.title || '這一題'}`;
   $('b-ask').hidden = false;
@@ -611,9 +615,10 @@ function openAsk() {
   if (!matchMedia('(pointer: coarse)').matches) $('ask-input').focus();
 }
 
-function closeAsk() {
+// keep：只是回去看講解，還在寫的回答繼續收，回來就看得到；換題、拍照才停掉
+function closeAsk({ keep = false } = {}) {
+  if (!keep) ask.ac?.abort();
   if (!ask.open) return;
-  ask.ac?.abort();
   if (isListening('ask')) stopListening();
   speech.cancel();
   ask.open = false;
@@ -672,6 +677,7 @@ async function sendAsk(text) {
   // 收音中按送出：先停掉，辨識結束時才不會再送一次。
   if (isListening('ask')) stopListening();
   if (!session.ok) { closeAsk(); requireLogin(); return; }
+  speech.cancel(); // 上一個回答還在念就先停，兩個回答才不會交錯著念
   const { source, lesson } = current;
   const history = ask.turns.filter(t => t.status === 'done').map(t => ({ q: t.q, a: t.a }));
   const turn = { q: question, a: '', status: 'pending' };
@@ -704,6 +710,8 @@ async function sendAsk(text) {
     if (e.code === 'login') { closeAsk(); requireLogin(e.message); }
   } finally {
     if (ask.ac === ac) ask.ac = null;
+    // 沒問成：問題放回輸入欄，不用重打
+    if (turn.status === 'error' && current?.lesson === lesson && !$('ask-input').value) $('ask-input').value = question;
     renderAskForm();
     if (current?.id && current.lesson === lesson) {
       const turns = ask.turns.map(({ q, a, status, error }) => ({ q, a, status, error }));
@@ -717,11 +725,13 @@ async function sendAsk(text) {
 // 語音輸入：說完自動送出；辨識到的字先填進輸入欄，看得到聽成什麼。收音細節（iPhone 修正）在 listen.js，再按一次麥克風就是說完了。
 function listenAsk() {
   if (ask.ac) return;
+  // 輸入欄裡是剛才沒問成的問題：用說的就是重問，不要接在後面
+  if (!isListening('ask') && $('ask-input').value === ask.turns.at(-1)?.q) $('ask-input').value = '';
   listen({ owner: 'ask', field: $('ask-input'), live: () => ask.open, send: sendAsk, onStatus: askHint, onChange: renderAskForm });
 }
 
 $('t-ask').addEventListener('click', openAsk);
-$('b-ask-close').addEventListener('click', closeAsk);
+$('b-ask-close').addEventListener('click', () => closeAsk({ keep: true }));
 $('ask-mic').addEventListener('click', listenAsk);
 $('b-ask-form').addEventListener('submit', e => {
   e.preventDefault();
@@ -749,7 +759,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') { preparePlayback(); player.prev(); }
   else if (e.key === 'ArrowRight') { preparePlayback(); player.next(); }
   else if (e.key === 'p' || e.key === 'P' || e.key === 'k') { preparePlayback(); player.toggle(); }
-  else if (e.key === 'Escape') { $('photo-view').hidden = true; closeAsk(); }
+  else if (e.key === 'Escape') { $('photo-view').hidden = true; closeAsk({ keep: true }); }
 });
 document.addEventListener('click', () => { if (player.voice && !document.querySelector('dialog[open]')) speech.unlock(); });
 
@@ -768,7 +778,7 @@ function renderSession() {
     (local && session.login ? localTools : document.querySelector('.photo-actions')).append(admin);
   }
   loginScreen.render({ visible: session.login, busy: authBusy });
-  for (const id of ['shoot', 'album', 'voice-entry', 'open-worksheet']) $(id).disabled = !session.ok;
+  for (const id of ['shoot', 'album', 'voice-entry']) $(id).disabled = !session.ok;
 }
 
 function setAuthBusy(busy) {
@@ -819,15 +829,17 @@ document.addEventListener('visibilitychange', retryOpen);
 const editPhoto = createPhotoEditor();
 const studyUI = initStudyUI({
   current: () => current, busy: () => Boolean(job), model: () => choice, login: requireLogin,
-  pause: () => { closeAsk(); player.pause(); }, solve: startSolve,
+  pause: () => { closeAsk({ keep: true }); player.pause(); }, solve: startSolve,
   async restore(record) {
     await showLesson(normalizeLesson(record.lesson), { autoplay: false });
     current = { ...record, lesson: player.lesson };
     if (record.source) {
       current.source = { ...record.source, kind: current.lesson.kind };
-      if (record.source.blob && record.source.photoId) photos.set(record.source.photoId, { blob: record.source.blob, thumb: record.source.thumb, problems: [{ label: record.source.note || '這份內容', preview: record.lesson.problem, kind: current.lesson.kind }], listing: false });
+      // 較早的紀錄沒有存清單，只列得出這一題
+      if (record.source.blob && record.source.photoId) photos.set(record.source.photoId, { blob: record.source.blob, thumb: record.source.thumb, listing: false,
+        problems: record.source.problems || [{ label: record.source.note || '這份內容', preview: record.lesson.problem, kind: current.lesson.kind }] });
     }
-    ask.lesson = current.lesson; ask.turns = record.turns || [];
+    resetAsk(current.lesson, record.turns);
     showHead({ title: current.lesson.title, subject: current.lesson.subject, problem: current.lesson.problem, photo: current.source?.thumb });
     player.emit(); showAnswer('播放講解');
   },
@@ -852,8 +864,6 @@ initLearningEntry({
   teach: text => startSolve({ text, note: '語音／文字', kind: 'auto' }),
   restore: record => studyUI.restore(record),
 });
-// 考卷不碰黑板：只暫停播放，不中止還在跑的講解。
-initWorksheet({ ...entryBridge, pause: () => { closeAsk(); player.pause(); } });
 // 提示模式關閉對話窗後，仍不能透過播放器提前揭露解答。
 for (const id of ['t-play', 't-prev', 't-next', 't-answer', 'b-again', 't-ask']) $(id).addEventListener('click', e => {
   if (!hiddenLesson) return;
@@ -863,7 +873,7 @@ for (const id of ['t-play', 't-prev', 't-next', 't-answer', 'b-again', 't-ask'])
 /* ---------- 開始 ---------- */
 
 async function init() {
-  $('shoot').disabled = $('album').disabled = $('voice-entry').disabled = $('open-worksheet').disabled = true;
+  $('shoot').disabled = $('album').disabled = $('voice-entry').disabled = true;
   await initializeLocalSession();
   if ($('open-admin')) $('open-admin').hidden = !isLocalSession();
   await resumeLogEvents();
@@ -920,7 +930,9 @@ function fitContent(parent, content) {
 }
 function fitPage() {
   fitFrame = 0;
-  document.documentElement.style.setProperty('--viewport-height', `${Math.round(window.visualViewport?.height || innerHeight)}px`);
+  // 鍵盤叫出來時可見高度變矮，黑板要跟著讓；兩指放大也會變矮，乘回倍率，黑板才不會越放越小。
+  const view = window.visualViewport;
+  document.documentElement.style.setProperty('--viewport-height', `${Math.round(view ? view.height * view.scale : innerHeight)}px`);
   if (!answerOnly) fitContent($('board'), $('board-content'));
   else $('board-content').style.transform = '';
   const photo = photos.get(pickFor), list = $('b-pick-list');

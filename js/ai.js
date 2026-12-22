@@ -2,7 +2,7 @@
 // 每次開啟用這台裝置記住的金鑰解開、只放在記憶體，直接用官方 SDK 從瀏覽器呼叫 Claude API。
 import Anthropic from './vendor/anthropic-sdk.js';
 import { FOLLOW_INSTRUCTIONS, followUpContext, buildTaskRequest } from './prompt.js';
-import { scanPartial, strictJson } from './lesson.js';
+import { scanPartial } from './lesson.js';
 import { normalizeListing } from './learning.js';
 import { unlock } from './config.js';
 import { normalizeDataCredentials } from './data-repo.js';
@@ -158,33 +158,27 @@ export async function solve({ image, text, note, kind, model, signal, onText, on
   return { text: r.text, truncated: r.stopReason === 'max_tokens', model: r.model, usage: r.usage };
 }
 
-export async function studyTask({ task, context, images = [], model, profile, signal }) {
+export async function studyTask({ task, context, model, profile, signal }) {
   const info = modelInfo(model);
-  const photos = await Promise.all(images.map(async blob => ({ type: 'image', source: { type: 'base64', media_type: blob.type || 'image/jpeg', data: await blobToBase64(blob) } })));
-  const r = await run(info, buildStudyRequest({ task, context, photos, model: info.model, profile, effort: EFFORT }),
+  const r = await run(info, buildStudyRequest({ task, context, model: info.model, profile, effort: EFFORT }),
     { signal, refused: 'Claude 沒有回答，請調整題目後再試。' });
-  if (r.stopReason === 'max_tokens') throw Object.assign(new Error(photos.length ? '題目太多，回覆被截斷；請減少照片張數再試。' : '回覆被截斷，請再試一次。'), { usage: r.usage, model: r.model });
-  // 考卷不用 LaTeX：先嚴格解析，課文的換行、tab 才不會被 repairJson 當成 \n、\t 開頭的指令
-  const value = (task === 'worksheet' && strictJson(r.text)) || scanPartial(r.text).value;
+  if (r.stopReason === 'max_tokens') throw Object.assign(new Error('回覆被截斷，請再試一次。'), { usage: r.usage, model: r.model });
+  const value = scanPartial(r.text).value;
   try {
-    // 考卷解析只有出考卷才用到，用到才載入。
-    const parsed = task === 'worksheet'
-      ? (await import('./worksheet.js')).parseWorksheet(value, context)
-      : parseStudy(task, value, context);
-    return { ...r, value: parsed };
+    return { ...r, value: parseStudy(task, value, context) };
   } catch (e) { throw Object.assign(e, { usage: r.usage, model: r.model }); }
 }
 
 /**
- * 複習、語音測驗、考卷共用：送一次 studyTask，結束時（完成、失敗、停止）寫一筆使用紀錄（log 是這筆的欄位）。
+ * 複習、語音測驗共用：送一次 studyTask，結束時（完成、失敗、停止）寫一筆使用紀錄（log 是這筆的欄位）。
  * 金鑰在送出前就取好：API key 失效時 apiFailure 會清掉記憶體裡的金鑰，失效這筆紀錄仍要寫得進去；失效時呼叫 onLogin 回到登入畫面。
- * 回傳 studyTask 的結果，停止回傳 null；失敗丟出錯誤（訊息是給人看的中文）。耗時只算到 AI 回覆（考卷不含製作檔案）。
+ * 回傳 studyTask 的結果，停止回傳 null；失敗丟出錯誤（訊息是給人看的中文）。
  */
-export async function runTask({ task, context, images, model, profile, signal, log, onLogin }) {
+export async function runTask({ task, context, model, profile, signal, log, onLogin }) {
   const keys = secrets, started = Date.now();
   let outcome = { status: 'cancelled' };
   try {
-    const r = await studyTask({ task, context, images, model, profile, signal });
+    const r = await studyTask({ task, context, model, profile, signal });
     outcome = { status: 'done', usage: r.usage, usedModel: r.model, text: r.text };
     return r;
   } catch (e) {

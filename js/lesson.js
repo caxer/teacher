@@ -4,6 +4,8 @@ import { contentKind } from './learning.js';
 import { normalizeCheckpoints } from './study.js';
 const str = (v, max = 500) => (v == null || typeof v === 'object' ? '' : String(v)).trim().slice(0, max);
 const isLetter = ch => ch !== undefined && /[a-zA-Z]/.test(ch);
+// \n 開頭的 LaTeX 指令；其他的 \n 接字母是換行（題目有 $350 這種金額時，$ 的個數分不出是不是在數學式裡）
+const N_COMMAND = /^n(?:eq?|eg|ot|otin|u|abla|mid|sim|cong|parallel|exists|[lg]eq|su[bp]seteq|[ew]arrow|[lrLR][a-z]*arrow)(?![a-zA-Z])/;
 
 // 修補 AI 常見的 JSON 錯誤：LaTeX 的反斜線只寫一個（\frac 會被當成換頁字元、\times 變成 tab、\{ 直接讓 JSON 壞掉）、
 // 字串裡直接換行、陣列最後多一個逗號、// 註解。
@@ -39,7 +41,7 @@ export function repairJson(text) {
       // \times \frac \beta \right：反斜線後面接字母，是 LaTeX 指令，不是 JSON 跳脫字元
       if ('btfr'.includes(next) && isLetter(text[i + 2])) { out += '\\\\'; continue; }
       // 數學式（$ 裡面）的 \neq \ne
-      if (next === 'n' && dollars % 2 === 1 && isLetter(text[i + 2])) { out += '\\\\'; continue; }
+      if (next === 'n' && dollars % 2 === 1 && N_COMMAND.test(text.slice(i + 1, i + 20))) { out += '\\\\'; continue; }
       if ('"\\/bfnrt'.includes(next)) { out += ch + next; i++; continue; }
       out += '\\\\';
       continue;
@@ -52,12 +54,6 @@ export function repairJson(text) {
     out += ch;
   }
   return out;
-}
-
-// 不修補的嚴格解析：給不用 LaTeX 的回覆（考卷），換行、tab 與 $ 金額照原樣；壞掉回傳 null。
-export function strictJson(text) {
-  const start = text.indexOf('{'), end = text.lastIndexOf('}');
-  try { return start < 0 ? null : JSON.parse(text.slice(start, end + 1)); } catch { return null; }
 }
 
 // 邊收邊解析：回覆還沒寫完時，先拿出已經完整的欄位（head）和步驟（steps），動畫就能先開始播。
