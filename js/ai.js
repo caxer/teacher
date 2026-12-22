@@ -5,7 +5,6 @@ import { FOLLOW_INSTRUCTIONS, followUpContext, buildTaskRequest } from './prompt
 import { scanPartial } from './lesson.js';
 import { normalizeListing } from './learning.js';
 import { unlock } from './config.js';
-import { normalizeDataCredentials } from './data-repo.js';
 import { profileText, parseStudy, buildStudyRequest } from './study.js';
 import { MODELS, FALLBACK, currentSettings } from './settings.js';
 // logger.js 也 import 這裡；兩邊只在函式裡用到對方，載入順序不影響。
@@ -39,7 +38,7 @@ export async function initializeLocalSession() {
   } catch { return false; }
   if (result.local !== true) return false;
   localMode = true;
-  secrets = result.secrets?.apiKey ? normalizeDataCredentials(result.secrets) : null;
+  secrets = result.secrets?.apiKey ? result.secrets : null;
   return true;
 }
 

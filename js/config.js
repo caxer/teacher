@@ -2,7 +2,6 @@
 //   user.slots：每條專屬連結一格，各用自己的網址金鑰鎖住 { apiKey, github: { token, repo } }
 //   adminPublicKey：手機用來加密使用紀錄的管理員公鑰
 import './link-key.js';
-import { normalizeDataCredentials } from './data-repo.js';
 
 export const USER_CONTEXT = 'teacher/user/v3';
 
@@ -30,5 +29,5 @@ export async function loadKeyFile() {
 export async function unlock(key) {
   const file = await loadKeyFile();
   const secrets = JSON.parse(await LinkKey.openAny(key, file.user.slots, USER_CONTEXT));
-  return normalizeDataCredentials({ ...secrets, adminPublicKey: file.adminPublicKey });
+  return { ...secrets, adminPublicKey: file.adminPublicKey };
 }
